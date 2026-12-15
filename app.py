@@ -2,12 +2,17 @@ import streamlit as st
 import pandas as pd
 import requests
 import re
-import streamlit.components.v1 as components
+try:
+    import streamlit.components.v1 as components
+except Exception:  # removed in newer Streamlit versions; st.iframe is used instead
+    components = None
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import json
 import os
+import time
+import inspect
 from PIL import Image
 
 # ============================================================
@@ -31,7 +36,7 @@ st.set_page_config(
 st.markdown("""
     <style>
     /* --- 1. GLOBAL FONTS (FIXED) --- */
-    html, body, p, h1, h2, h3, h4, h5, h6, li, a, label, button, input, select, textarea,
+    html, body, p, h1, h2, h3, h4, h5, h6, li, a, label, button, input, select, textarea, th, td,
     [data-testid="stTextInput"] input {  /* <--- ADD THIS LINE */
         font-family: Arial, Helvetica, sans-serif !important;
     }
@@ -211,10 +216,10 @@ def extract_conditions(df):
 
 def sort_conditions(conds):
     priority = [
-        "wt day6/wt day1", "wt day9/wt day1", "Q35/wt aging",
-        "wt heat-shock 35°C/wt 20°C", "Q35/Q24", "Q40/Q24",
-        "myosin-ts 15°C/wt 15°C", "myosin-ts 25°C/wt 25°C",
-        "paramyosin-ts 15°C/wt 15°C", "paramyosin-ts 25°C/wt 25°C"
+        "wt day6/wt day1", "wt day9/wt day1",
+        "Q35 day1/wt day1", "Q35 day6/wt day1", "Q35 day9/wt day1", "Q35/wt aging",
+        "Q24/wt", "Q35/wt", "Q40/wt",
+        "myosin-ts 15°C/wt 15°C", "myosin-ts 25°C/wt 25°C"
     ]
     ordered = [c for c in priority if c in conds]
     remaining = sorted(set(conds) - set(ordered))
@@ -222,6 +227,467 @@ def sort_conditions(conds):
 
 conditions_raw = extract_conditions(df)
 conditions = sort_conditions(conditions_raw)
+
+# ============================================================
+# Result Summaries (counts are computed from the loaded table)
+# ============================================================
+INTERACTION_CONDITION = "Q35/wt aging"
+
+# What each comparison is. Replicate numbers are read from the table.
+CONDITION_INFO = {
+    "wt day6/wt day1": "Aging: wild-type (WT) animals at day 6 vs day 1 of adulthood.",
+    "wt day9/wt day1": "Aging: wild-type (WT) animals at day 9 vs day 1 of adulthood.",
+    "Q35 day1/wt day1": "Q35 aging: animals expressing Q35 in body wall muscle at day 1 vs WT animals at day 1 (aging experiment).",
+    "Q35 day6/wt day1": "Q35 aging: Q35 animals at day 6 vs WT animals at day 1. Compare with *wt day6/wt day1* to see how aging differs in Q35 animals.",
+    "Q35 day9/wt day1": "Q35 aging: Q35 animals at day 9 vs WT animals at day 1. Compare with *wt day9/wt day1* to see how aging differs in Q35 animals.",
+    "Q35/wt aging": "Genotype × age interaction at day 9, log₂[(Q35 day 9 / Q35 day 1) / (WT day 9 / WT day 1)]. It tests whether a peptide changes with age differently in Q35 animals than in WT animals.",
+    "Q24/wt": "PolyQ: day 1 adults expressing Q24 in body wall muscle vs age-matched WT animals. Q24 stays soluble throughout life.",
+    "Q35/wt": "PolyQ: day 1 adults expressing Q35 in body wall muscle vs age-matched WT animals. Q35 aggregates in an age-dependent manner in early adulthood.",
+    "Q40/wt": "PolyQ: day 1 adults expressing Q40 in body wall muscle vs age-matched WT animals. Q40 already forms aggregates in young adults.",
+    "myosin-ts 15°C/wt 15°C": "Myosin-ts: *unc-54(e1301)* animals (G387R in myosin heavy chain B) vs WT animals at 15 °C, the permissive temperature, where myosin-ts animals move normally.",
+    "myosin-ts 25°C/wt 25°C": "Myosin-ts: *unc-54(e1301)* animals (G387R in myosin heavy chain B) vs WT animals at 25 °C, the restrictive temperature, where myosin-ts misfolds and the animals are paralyzed.",
+}
+
+# What the study found for each group of comparisons.
+CONDITION_FINDINGS = {
+    "aging": "In the study, conformational change is the dominant feature of the aging proteome: about a quarter of the quantified proteins are affected by day 6 and about a third by day 9, whereas fewer than 20% change in solubility or in total abundance. The changes concentrate in the proteostasis network (chaperones such as HSP90 and TRiC, the proteasome and the ribosome) and map onto functional surfaces of these machines.",
+    "q35aging": "In the study, Q35 and WT animals were followed over the same days of adulthood. Age-dependent changes specific to Q35 animals, captured by the genotype × age interaction (*Q35/wt aging*), concentrate in the same folding, degradation and translation machines that are remodeled in aged WT animals and in young polyQ animals.",
+    "polyq": "In the study, the number of proteins with changed conformation scales with polyQ length (Q24 < Q35 < Q40). Changes are already present with soluble Q24 and precede changes in solubility and abundance. More than half of the proteins altered in each polyQ line are also altered in WT animals at day 9, and they extend beyond the muscle cells that express polyQ.",
+    "myosin15": "In the study, many proteins already differ in conformation from WT at the permissive temperature, although the animals move normally. The chaperone response at this temperature is selective for the HSP-16 family of small heat shock proteins.",
+    "myosin25": "In the study, conformational changes spread across the proteome at the restrictive temperature. They include sarcomeric proteins, chaperones, the ribosome and the proteasome.",
+}
+
+def condition_group(condition):
+    if condition.startswith("wt day"):
+        return "aging"
+    if condition.startswith("Q35 day") or condition == INTERACTION_CONDITION:
+        return "q35aging"
+    if condition in ("Q24/wt", "Q35/wt", "Q40/wt"):
+        return "polyq"
+    if condition.startswith("myosin-ts 15"):
+        return "myosin15"
+    if condition.startswith("myosin-ts 25"):
+        return "myosin25"
+    return None
+
+def replicate_count(condition):
+    pattern = re.compile(r"Log₂\(" + re.escape(condition) + r"\)\.replicate\d+\.conformation")
+    return sum(1 for col in df.columns if pattern.fullmatch(col))
+
+def describe_condition(condition):
+    text = CONDITION_INFO.get(condition, "")
+    n = replicate_count(condition)
+    if n:
+        text = f"{text} {n} biological replicates.".strip()
+    return text
+
+def direction_labels(condition):
+    """Wording for positive and negative values of a comparison (positive = less PK-accessible)."""
+    if condition == INTERACTION_CONDITION:
+        return ("less PK-accessible with age in Q35 than in WT",
+                "more PK-accessible with age in Q35 than in WT")
+    return ("less PK-accessible", "more PK-accessible")
+
+def fold_text(log2fc):
+    return f"{2 ** abs(float(log2fc)):.1f}-fold"
+
+def pct_text(part, whole):
+    if not whole:
+        return "0%"
+    value = 100.0 * part / whole
+    return f"{value:.1f}%" if value < 10 else f"{value:.0f}%"
+
+@st.cache_data(show_spinner=False)
+def condition_summary(fc_cutoff, p_cutoff):
+    """Peptides and proteins with changed PK accessibility in every comparison."""
+    rows = []
+    for cond in conditions:
+        avg = df[f"AvgLog₂({cond}).conformation"]
+        adj = df[f"AdjPval({cond}).conformation"]
+        quantified = avg.notna() & adj.notna()
+        changed = quantified & (avg.abs() >= fc_cutoff) & (adj <= p_cutoff)
+        rows.append({
+            "condition": cond,
+            "peptides_quantified": int(quantified.sum()),
+            "proteins_quantified": int(df.loc[quantified, "uniprot_id"].nunique()),
+            "peptides_changed": int(changed.sum()),
+            "less": int((changed & (avg > 0)).sum()),
+            "more": int((changed & (avg < 0)).sum()),
+            "proteins_changed": int(df.loc[changed, "uniprot_id"].nunique()),
+        })
+    return pd.DataFrame(rows).set_index("condition")
+
+DIRECTION_HELP = """
+Proteinase K (PK) cuts exposed, flexible regions of native proteins. Each peptide reports on one region of the protein, and its value compares the two states named in the comparison (log₂ of first state / second state).
+
+- **Less PK-accessible (positive values).** PK cuts the region less. The region has become more compact or more stably folded, or it is shielded by a ligand, client, cofactor or neighboring subunit, or by assembly into a complex or oligomer.
+- **More PK-accessible (negative values).** PK cuts the region more. The region has locally unfolded or become more flexible, or it has lost an interaction that normally shields it, for example when a partner is released or a complex comes apart.
+
+**Keep in mind**
+
+- A peptide localizes a structural change to a region. It does not by itself say which of these mechanisms is responsible.
+- Values are averages over all copies of the protein in the animal.
+- Conformation is measured in the native soluble fraction. Protein that has moved to the insoluble pellet is not sampled; the solubility data show that part.
+- Ratios are corrected for the change in the protein's abundance in the soluble lysate when that change is significant, so they report structure and not amount.
+- Fully tryptic peptides decrease when PK cuts within them. Semi-tryptic peptides (one end made by PK) increase when PK cuts at that site. Values are oriented so that positive always means less accessible.
+- The structure shown is the AlphaFold2 prediction, used for display. The measurements come from native lysates.
+"""
+
+def interpret_protein(gene, n_quant, n_less, n_more, condition):
+    """Plain-language reading of the changed peptides of one protein."""
+    n_changed = n_less + n_more
+    if n_quant == 0:
+        return f"No peptide of {gene} was quantified in this comparison."
+    if n_changed == 0:
+        return (f"No peptide of {gene} passes the cutoffs, so these data give no evidence that the conformation "
+                f"of soluble {gene} differs between the two states. Lower the cutoffs in the sidebar to see smaller changes.")
+    if condition == INTERACTION_CONDITION:
+        return ("These regions change with age differently in Q35 animals than in WT animals. "
+                "Select the *wt day9/wt day1* and *Q35 day9/wt day1* comparisons to see the change in each genotype.")
+    protected = ("Protection is expected when a region becomes more compact or more stably folded, or when it is "
+                 "covered by a binding partner or buried in a complex or oligomer.")
+    exposed = ("Exposure is expected when a region unfolds or becomes more flexible, or when it loses an "
+               "interaction that normally shields it.")
+    if n_more == 0:
+        return f"Every changed region is less PK-accessible (protected). {protected}"
+    if n_less == 0:
+        return f"Every changed region is more PK-accessible (exposed). {exposed}"
+    both = ("Opposite changes within one protein are more consistent with a rearrangement, such as a change of "
+            "conformational state or of binding partners, than with uniform unfolding or compaction.")
+    if n_less >= 2 * n_more:
+        return f"Most changed regions are less PK-accessible (protected) and some are more accessible. {protected} {both}"
+    if n_more >= 2 * n_less:
+        return f"Most changed regions are more PK-accessible (exposed) and some are less accessible. {exposed} {both}"
+    return f"Changed regions move in both directions. {both}"
+
+def mutation_site_mask(gene, condition, peptides):
+    """Peptides whose change reflects the mutation itself and not PK accessibility.
+
+    In myosin-ts animals the G387R substitution in UNC-54 creates a new trypsin cleavage site, so peptides
+    that span residue 387 or begin at residue 388 report tryptic cleavage. They were excluded from the
+    myosin analysis in the study.
+    """
+    if gene == "UNC-54" and condition.startswith("myosin-ts"):
+        start = peptides["Start position"]
+        end = peptides["End position"]
+        return ((start <= 387) & (end >= 387)) | (start == 388)
+    return pd.Series(False, index=peptides.index)
+
+MUTATION_SITE_NOTE = ("In myosin-ts animals the G387R substitution creates a new trypsin cleavage site in UNC-54. "
+                      "Peptides that span residue 387 or begin at residue 388 therefore report tryptic cleavage and "
+                      "not PK accessibility. They were excluded from the myosin analysis in the study and are left "
+                      "out of the reading above.")
+
+def show_html(html_code, height):
+    """Embed the interactive viewer. Newer Streamlit versions replace components.html with st.iframe."""
+    if hasattr(components, "html"):
+        try:
+            components.html(html_code, height=height)
+            return
+        except Exception:
+            pass
+    st.iframe(html_code, height=height)
+
+def show_fig_wide(fig):
+    """Draw a matplotlib figure across the page width (works with old and new Streamlit versions)."""
+    try:
+        if "width" in inspect.signature(st.pyplot).parameters:
+            st.pyplot(fig, width="stretch")
+            return
+    except (TypeError, ValueError):
+        pass
+    st.pyplot(fig, use_container_width=True)
+
+# ============================================================
+# Linear Peptide Map (peptides and protein domains along the sequence)
+# ============================================================
+DOMAIN_COLOR = "#b8b8b8"
+LINKER_COLOR = "#6b6b6b"
+BACKBONE_COLOR = "#e6e6e6"
+MAX_DOMAIN_ROWS = 4
+# The map keeps its own font list, so it looks the same on a server without Arial and on every rerun.
+MAP_FONT = {"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
+            "axes.unicode_minus": False}
+
+# Domain boundaries used in the figures of the study (C. elegans numbering).
+# Each segment: (label, full name, start, end, is_linker)
+CURATED_DOMAINS = {
+    "Q18688": [  # DAF-21 (HSP90)
+        ("NTD", "N-terminal ATP-binding domain", 2, 224, False),
+        ("", "Charged linker", 225, 243, True),
+        ("MD", "Middle domain", 244, 497, False),
+        ("", "Linker between the middle and C-terminal domains", 498, 526, True),
+        ("CTD", "C-terminal dimerization domain", 527, 702, False),
+    ],
+    "Q9GZH5": [  # RPN-1
+        ("NTD", "RPN1 N-terminal domain", 44, 340, False),
+        ("toroid", "Toroid", 345, 632, False),
+        ("toroid", "Toroid", 716, 868, False),
+        ("CTD", "RPN1 C-terminal domain", 919, 972, False),
+    ],
+    "Q09289": [  # RPN-13
+        ("PRU", "Pru domain", 13, 131, False),
+        ("DEUBAD", "DEUBAD domain", 239, 346, False),
+    ],
+    "Q23451": [  # RAD-23
+        ("UBL", "Ubiquitin-like domain", 3, 80, False),
+        ("UBA", "UBA domain", 127, 167, False),
+        ("UBA", "UBA domain", 270, 320, False),
+    ],
+}
+
+INTERPRO_API = "https://www.ebi.ac.uk/interpro/api/"
+INTERPRO_RETRY_AFTER_S = 120
+
+@st.cache_data(show_spinner=False)
+def fetch_interpro_entries(uniprot):
+    """InterPro entries matched to a protein, with their positions (raises when InterPro cannot be read)."""
+    url = f"{INTERPRO_API}entry/interpro/protein/uniprot/{uniprot.strip().upper()}/"
+    params = {"page_size": 200}
+    length = None
+    entries = []
+    for _page in range(5):
+        payload = None
+        status = None
+        for attempt in range(2):
+            response = requests.get(url, params=params, headers={"Accept": "application/json"}, timeout=8)
+            status = response.status_code
+            if status == 200:
+                payload = response.json()
+                break
+            if status in (204, 404):  # the protein has no InterPro entries, or InterPro does not know it
+                return {"length": length, "entries": entries}
+            if attempt == 0:
+                time.sleep(1.0)
+        if payload is None:
+            raise RuntimeError(f"InterPro answered HTTP {status}")
+
+        for item in payload.get("results", []):
+            meta = item.get("metadata", {})
+            name = meta.get("name")
+            if isinstance(name, dict):
+                name = name.get("name") or name.get("short")
+            for prot in item.get("proteins", [])[:1]:
+                if length is None and prot.get("protein_length"):
+                    length = int(prot["protein_length"])
+                for loc in prot.get("entry_protein_locations") or []:
+                    for frag in loc.get("fragments", []):
+                        if frag.get("start") is None or frag.get("end") is None:
+                            continue
+                        entries.append({
+                            "accession": meta.get("accession") or "",
+                            "name": str(name or ""),
+                            "type": meta.get("type") or "",
+                            "start": int(frag["start"]),
+                            "end": int(frag["end"]),
+                        })
+        next_url = payload.get("next")
+        if not (isinstance(next_url, str) and next_url.startswith(INTERPRO_API)):
+            break
+        url, params = next_url, None
+    return {"length": length, "entries": entries}
+
+def load_interpro_entries(uniprot):
+    """fetch_interpro_entries, or None when InterPro cannot be read (then not asked again for two minutes)."""
+    failed = st.session_state.setdefault("interpro_failed", {})
+    if time.time() - failed.get(uniprot, 0) < INTERPRO_RETRY_AFTER_S:
+        return None
+    try:
+        return fetch_interpro_entries(uniprot)
+    except Exception:
+        failed[uniprot] = time.time()
+        return None
+
+def short_domain_label(name):
+    label = str(name)
+    for suffix in (" domain superfamily", " superfamily", " domain"):
+        if label.lower().endswith(suffix):
+            label = label[: -len(suffix)]
+            break
+    return label.strip(" ,")
+
+def get_protein_domains(uniprot):
+    """Domains for the linear map.
+
+    Returns (domains, protein_length, source, available). Domains are InterPro entries of type "domain";
+    proteins without one use InterPro homologous superfamilies (structural domains). The four proteins
+    with curated boundaries in the study use those. available is False when InterPro could not be read.
+    """
+    info = load_interpro_entries(uniprot)
+    length = info["length"] if info else None
+
+    if uniprot in CURATED_DOMAINS:
+        domains = [
+            {"label": label, "name": name, "accession": "", "start": start, "end": end, "linker": linker}
+            for label, name, start, end, linker in CURATED_DOMAINS[uniprot]
+        ]
+        return domains, length, "boundaries used in the figures of the study", True
+
+    if info is None:
+        return [], None, None, False
+
+    source = "InterPro entries of type domain"
+    selected = [e for e in info["entries"] if e["type"] == "domain"]
+    if not selected:
+        selected = [e for e in info["entries"] if e["type"] == "homologous_superfamily"]
+        source = "InterPro homologous superfamilies (this protein has no InterPro entry of type domain)"
+    seen = set()
+    domains = []
+    for e in selected:
+        key = (e["accession"], e["start"], e["end"])
+        if key in seen or e["end"] < e["start"]:
+            continue
+        seen.add(key)
+        domains.append({"label": short_domain_label(e["name"]), "name": e["name"], "accession": e["accession"],
+                        "start": e["start"], "end": e["end"], "linker": False})
+    return domains, length, (source if domains else None), True
+
+def assign_domain_rows(domains):
+    """Put overlapping domains on separate rows, longest first. Returns the number of rows.
+
+    Two domains that share only a few boundary residues (at most 10, and at most a fifth of the
+    shorter one) stay on the same row.
+    """
+    rows = []
+    for dom in sorted(domains, key=lambda d: (-(d["end"] - d["start"]), d["start"])):
+        length = dom["end"] - dom["start"] + 1
+        for i, placed in enumerate(rows):
+            clash = False
+            for other in placed:
+                shared = min(dom["end"], other["end"]) - max(dom["start"], other["start"]) + 1
+                allowed = min(10, 0.2 * min(length, other["end"] - other["start"] + 1))
+                if shared > allowed:
+                    clash = True
+                    break
+            if not clash:
+                placed.append(dom)
+                dom["row"] = i
+                break
+        else:
+            rows.append([dom])
+            dom["row"] = len(rows) - 1
+    return len(rows)
+
+def residue_ticks(length):
+    for step in (10, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000):
+        if length / step <= 10:
+            break
+    ticks = [1] + list(range(step, length, step)) + [length]
+    if len(ticks) > 2 and (ticks[-1] - ticks[-2]) < 0.06 * length:
+        ticks = ticks[:-2] + [ticks[-1]]
+    return ticks
+
+def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cutoff, pos_label, neg_label):
+    """Linear peptide map: one bar per peptide at its residues over a domain bar with the residue axis."""
+    FW = 10.0                                   # figure width in inches
+    LEFT, RIGHT = 0.85, 0.25
+    H_TOP, H_STRIP, GAP, H_ROW, H_AXIS = 0.30, 1.55, 0.10, 0.30, 0.55
+    rows = min(max(n_rows, 1), MAX_DOMAIN_ROWS)
+    FH = H_TOP + H_STRIP + GAP + rows * H_ROW + H_AXIS
+    FS = 9
+    fig = plt.figure(figsize=(FW, FH), dpi=200)
+    width = FW - LEFT - RIGHT
+
+    def add_axes(bottom_in, height_in):
+        return fig.add_axes([LEFT / FW, bottom_in / FH, width / FW, height_in / FH])
+
+    # ---- PK-accessibility strip (bar up = less accessible, bar down = more accessible) ----
+    y_strip = FH - H_TOP - H_STRIP
+    ax = add_axes(y_strip, H_STRIP)
+    values = peptides_df["log2fc"].astype(float)
+    order = values.abs().sort_values(ascending=False).index
+    for significant in (False, True):          # grey bars first, colored bars on top
+        part = peptides_df.loc[order]
+        part = part[part["is_significant"] == significant]
+        if part.empty:
+            continue
+        starts = part["start"].astype(float).values
+        ends = part["end"].astype(float).values
+        # a peptide stays visible on very long proteins: at least about 2 (grey) or 4 (colored) pixels wide
+        min_width = length * (0.002 if significant else 0.001)
+        ax.bar((starts + ends) / 2, part["log2fc"].astype(float).values,
+               width=np.maximum(ends - starts + 1, min_width),
+               color=list(part["color"]), linewidth=0, zorder=3 if significant else 2)
+    ax.axhline(0, color="0.35", linewidth=0.6, zorder=4)
+    if fc_cutoff > 0:
+        for guide in (fc_cutoff, -fc_cutoff):
+            ax.axhline(guide, color="0.55", linewidth=0.6, linestyle=(0, (3, 2)), zorder=1)
+    hi = max(float(values.max()) if len(values) else 0.0, fc_cutoff, 0.0) + 0.4
+    lo = min(float(values.min()) if len(values) else 0.0, -fc_cutoff, 0.0) - 0.4
+    ax.set_xlim(0.5, length + 0.5)
+    ax.set_ylim(lo, hi)
+    ax.set_xticks([])
+    ax.yaxis.set_major_locator(plt.MaxNLocator(nbins=5, integer=True))
+    ax.tick_params(axis="y", labelsize=FS, width=0.6, length=3)
+    ax.set_ylabel(f"Log₂ ({condition})", fontsize=FS)
+    for side in ("top", "right", "bottom"):
+        ax.spines[side].set_visible(False)
+    ax.spines["left"].set_linewidth(0.6)
+    ax.text(0.0, 1.03, f"Bar up: {pos_label}.   Bar down: {neg_label}.", transform=ax.transAxes,
+            fontsize=FS - 1, color="0.35", ha="left", va="bottom")
+
+    # ---- domain bar(s); the bottom one carries the residue axis ----
+    y_rows_top = y_strip - GAP
+    row_axes = []
+    for i in range(rows):
+        axd = add_axes(y_rows_top - (i + 1) * H_ROW, H_ROW)
+        axd.set_xlim(0.5, length + 0.5)
+        axd.set_ylim(0, 1)
+        axd.set_yticks([])
+        axd.set_xticks([])
+        for side in ("top", "right", "left", "bottom"):
+            axd.spines[side].set_visible(False)
+        axd.add_patch(plt.Rectangle((1, 0.14), length - 1, 0.72, facecolor=BACKBONE_COLOR, linewidth=0, zorder=1))
+        row_axes.append(axd)
+
+    labels = []
+    for dom in domains:
+        if dom.get("row", 0) >= rows:
+            continue
+        axd = row_axes[dom["row"]]
+        axd.add_patch(plt.Rectangle((dom["start"], 0.14), max(dom["end"] - dom["start"], 1), 0.72,
+                                    facecolor=LINKER_COLOR if dom.get("linker") else DOMAIN_COLOR,
+                                    edgecolor="white", linewidth=0.6, zorder=3))
+        box_px = (dom["end"] - dom["start"]) / length * width * fig.dpi * 0.94
+        if dom.get("label") and box_px >= 2.5 * FS:     # a box too narrow for about two letters gets no label
+            text = axd.text((dom["start"] + dom["end"]) / 2, 0.48, dom["label"], ha="center", va="center",
+                            color="black", fontsize=FS - 0.5, zorder=4, clip_on=True)
+            labels.append((text, dom, box_px))
+
+    # keep a domain label only as far as it fits inside its box
+    if labels:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        for text, dom, box_px in labels:
+            label = dom["label"]
+            full_px = text.get_window_extent(renderer).width
+            if full_px <= box_px:
+                continue
+            label = label[: max(int(len(label) * box_px / full_px), 3)]   # close to the fit, then trim
+            text.set_text(label.rstrip(" ,-") + "…")
+            while text.get_window_extent(renderer).width > box_px and len(label) > 3:
+                label = label[:-1]
+                text.set_text(label.rstrip(" ,-") + "…")
+            if text.get_window_extent(renderer).width > box_px:
+                text.set_text("")
+
+    axis = row_axes[-1]
+    axis.set_xticks(residue_ticks(length))
+    axis.tick_params(axis="x", labelsize=FS, width=0.6, length=3)
+    axis.spines["bottom"].set_visible(True)
+    axis.spines["bottom"].set_linewidth(0.6)
+    axis.set_xlabel(f"{gene} residue", fontsize=FS)
+    return fig
+
+def show_fig(fig):
+    """Draw a matplotlib figure at its own size (works with old and new Streamlit versions)."""
+    try:
+        if "width" in inspect.signature(st.pyplot).parameters:
+            st.pyplot(fig, width="content")
+            return
+    except (TypeError, ValueError):
+        pass
+    st.pyplot(fig, use_container_width=False)
 
 @st.cache_data(show_spinner=True)
 def download_structure(uniprot):
@@ -274,7 +740,18 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
     pdb_clean = json.dumps(pdb_content) 
     
     # Determine plot threshold line values for JS
-    neg_log_p_thresh = -np.log10(p_cutoff)
+    neg_log_p_thresh = float(-np.log10(max(p_cutoff, 1e-300)))
+
+    # Direction of the x axis (positive = less PK-accessible)
+    pos_label, neg_label = direction_labels(selected_condition)
+    x_label = f"Log<sub>2</sub> ({selected_condition})<br>← more PK-accessible | less PK-accessible →"
+    bottom_margin = 70
+    if selected_condition == INTERACTION_CONDITION:
+        x_label += "<br>(change with age, Q35 relative to WT)"
+        bottom_margin = 88
+    x_label_json = json.dumps(x_label)
+    pos_label_json = json.dumps(pos_label[0].upper() + pos_label[1:])
+    neg_label_json = json.dumps(neg_label[0].upper() + neg_label[1:])
 
     for i, row in peptides_df.iterrows():
         js_peptides.append({
@@ -350,7 +827,9 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
         const peptides = {js_peptides_json};
         const fcThresh = {fc_cutoff};
         const pThresh = {neg_log_p_thresh};
-        const xLabel = "Log<sub>2</sub> ({selected_condition})";
+        const xLabel = {x_label_json};
+        const posLabel = {pos_label_json};
+        const negLabel = {neg_label_json};
 
         // --- 1. SETUP 3DMOL VIEWER ---
         const viewer = $3Dmol.createViewer("mol-container", {{
@@ -383,7 +862,11 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
         const xVals = peptides.map(p => p.x);
         const yVals = peptides.map(p => p.y);
         const colors = peptides.map(p => p.color);
-        const hoverText = peptides.map(p => `Seq: ${{p.seq}}<br>Start: ${{p.start}}<br>End: ${{p.end}}`);
+        const hoverText = peptides.map(p => {{
+            const direction = p.x > 0 ? posLabel : (p.x < 0 ? negLabel : 'No change');
+            const fold = Math.pow(2, Math.abs(p.x)).toFixed(1);
+            return `Seq: ${{p.seq}}<br>Start: ${{p.start}}<br>End: ${{p.end}}<br>${{direction}} (${{fold}}-fold)`;
+        }});
 
         const trace = {{
             x: xVals,
@@ -404,7 +887,7 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
             title: 'PK Accessibility',
             font: {{ family: 'Arial, Helvetica, sans-serif' }}, // Force Plotly Font
             hovermode: 'closest',
-            margin: {{t: 40, l: 50, r: 20, b: 40}},
+            margin: {{t: 40, l: 50, r: 20, b: {bottom_margin}}},
             xaxis: {{
                 title: xLabel,
                 zeroline: false  // Removes the default x=0 line
@@ -562,34 +1045,33 @@ if page == "About":
     if os.path.exists("workflow.png"):
         c_img, c_spacer = st.columns([1, 1])
         with c_img:
-            st.image("workflow.png", caption="Protein Whisper Workflow", use_container_width=True)
-    
+            st.image("workflow.png", caption="Protein Whisper Workflow")
+
     st.markdown("---")
-    
+
     # --- Table Information (Detailed) ---
     st.markdown("### Dataset Overview")
     st.markdown("""
-    The data summarizes integrated proteomics measurements across aging, myosin-ts, paramyosin-ts, polyQ, and heat-shock conditions at peptide levels. 
-    Each row corresponds to an identified peptide mapped to its parent protein, with experimental log₂-fold changes derived from TMT-based quantitative proteomics.
+    The data integrate three proteomics measurements in *C. elegans* across aging, polyQ expression and a temperature-sensitive myosin mutant (myosin-ts): protein conformation at peptide resolution, protein solubility and total protein abundance.
+    Each row of the conformation data corresponds to an identified peptide mapped to its parent protein, with experimental log₂-fold changes derived from TMT-based quantitative proteomics.
     """)
-    
+
     c1, c2 = st.columns(2)
-    
+
     with c1:
         st.markdown("**Experimental Conditions:**")
         st.markdown("""
-        1. **Myosin-ts:** 15 °C and 25 °C
-        2. **Paramyosin-ts:** 15 °C and 25 °C
-        3. **PolyQ:** Q24/35/40
-        4. **Heat-shock:** 35 °C vs 20 °C
-        5. **WT and Q35 Aging:** Day 1, day 6, and day 9 time points
+        1. **WT Aging:** Day 6 and day 9 vs day 1 of adulthood
+        2. **PolyQ:** Q24/35/40 in body wall muscle vs WT (day 1 adults)
+        3. **Q35 Aging:** Q35 at day 1, day 6 and day 9 vs WT day 1, and the genotype × age interaction at day 9 (*Q35/wt aging*)
+        4. **Myosin-ts:** *unc-54(e1301)* vs WT at 15 °C (permissive) and 25 °C (restrictive)
         """)
-        
+
         st.markdown("**Fractions:**")
         st.markdown("""
-        - **Conformation (PK):** Protease accessibility (structural) measurements.
-        - **Solubility:** Soluble and Pellet protein abundance measurements.
-        - **Total Abundance:** Total protein abundance measurements.
+        - **Conformation (PK):** Proteinase K accessibility of each peptide in the native soluble lysate (structural measurement).
+        - **Solubility:** Protein abundance in the soluble and insoluble pellet fractions (no pellet data for myosin-ts).
+        - **Total Abundance:** Total protein abundance in the whole lysate.
         """)
 
     with c2:
@@ -599,8 +1081,58 @@ if page == "About":
         - **AvgLog₂(…)**: Average log₂-fold change across biological replicates.
         - **Pval(…) and AdjPval(…)**: Statistical significance and FDR-adjusted values, respectively.
         """)
-    
+
+        st.markdown("**Direction of Change:**")
+        st.markdown("""
+        - **Conformation:** A positive value means decreased and a negative value increased PK accessibility. Fully tryptic peptides are shown as measured; the ratios of semi-tryptic peptides, which increase when PK accessibility increases, are multiplied by −1.
+        - **Solubility:** More protein in the pellet, or less in the soluble fraction, means the protein has become more insoluble. Both fractions are corrected for the change in total abundance.
+        """)
+
     # NOTE: The Color Code Legend has been removed as requested.
+
+    st.markdown("---")
+
+    # --- Results summary (computed from the table) ---
+    st.markdown("### Results at a Glance")
+    st.markdown("""
+    The table lists, for every comparison, how many peptides change in PK accessibility (at least a 2-fold change and FDR ≤ 0.05) and how many proteins they belong to.
+    All counts are computed from the data shown on this site.
+    """)
+
+    summary = condition_summary(1.0, 0.05)
+    table_lines = [
+        "| Comparison | Peptides quantified | Peptides changed | Less PK-accessible | More PK-accessible | Proteins changed | Share of quantified proteins |",
+        "|:--|--:|--:|--:|--:|--:|--:|",
+    ]
+    for cond, s in summary.iterrows():
+        table_lines.append(
+            f"| {cond} | {s['peptides_quantified']:,} | {s['peptides_changed']:,} | {s['less']:,} | {s['more']:,} | "
+            f"{s['proteins_changed']:,} | {pct_text(s['proteins_changed'], s['proteins_quantified'])} |"
+        )
+    st.markdown("\n".join(table_lines))
+    st.caption("For *Q35/wt aging*, less or more PK-accessible means that accessibility decreases or increases more with age in Q35 animals than in WT animals.")
+
+    def _n(cond, key):
+        return int(summary.loc[cond, key]) if cond in summary.index else 0
+
+    def _share(cond):
+        return pct_text(_n(cond, "proteins_changed"), _n(cond, "proteins_quantified"))
+
+    def _less_share(cond):
+        return pct_text(_n(cond, "less"), _n(cond, "peptides_changed"))
+
+    st.markdown("**What the numbers mean:**")
+    st.markdown(f"""
+    - **Aging.** Conformational change is the dominant feature of the aging proteome. By day 6, {_n('wt day6/wt day1', 'proteins_changed'):,} proteins ({_share('wt day6/wt day1')} of those quantified) carry at least one peptide with changed PK accessibility, rising to {_n('wt day9/wt day1', 'proteins_changed'):,} ({_share('wt day9/wt day1')}) by day 9, whereas fewer than 20% of proteins change in solubility or in total abundance. Most changed peptides become less accessible ({_less_share('wt day6/wt day1')} at day 6 and {_less_share('wt day9/wt day1')} at day 9). The changes concentrate in the proteostasis network (chaperones such as HSP90 and TRiC, the proteasome and the ribosome) and map onto functional surfaces of these machines.
+    - **PolyQ.** The number of proteins with changed conformation scales with polyQ length: {_n('Q24/wt', 'proteins_changed'):,}, {_n('Q35/wt', 'proteins_changed'):,} and {_n('Q40/wt', 'proteins_changed'):,} proteins in Q24, Q35 and Q40 animals. Changes are already present with soluble Q24 and precede changes in solubility and abundance. More than half of the proteins altered in each polyQ line are also altered in WT animals at day 9, and they extend beyond the muscle cells that express polyQ.
+    - **Q35 aging.** For {_n('Q35/wt aging', 'peptides_changed'):,} peptides from {_n('Q35/wt aging', 'proteins_changed'):,} proteins, the change with age differs between Q35 and WT animals (genotype × age interaction at day 9). These changes concentrate in the same folding, degradation and translation machines that are remodeled in aged WT animals and in young polyQ animals.
+    - **Myosin-ts.** At the permissive temperature, where the animals move normally, {_n('myosin-ts 15°C/wt 15°C', 'proteins_changed'):,} proteins already differ in conformation from WT, and the chaperone response is selective for the HSP-16 family of small heat shock proteins. At the restrictive temperature, where myosin-ts misfolds and the animals are paralyzed, the changes spread to {_n('myosin-ts 25°C/wt 25°C', 'proteins_changed'):,} proteins, including sarcomeric proteins, chaperones, the ribosome and the proteasome.
+    """)
+
+    st.markdown("---")
+
+    st.markdown("### How to Read a Change in PK Accessibility")
+    st.markdown(DIRECTION_HELP)
 
 
 elif page == "Guides":
@@ -615,25 +1147,41 @@ elif page == "Guides":
     st.markdown("""
     Once on the Search page, use the **Sidebar** (left panel) to control the analysis:
     
-    1.  **Search Query:** Enter a *C. elegans* gene symbol (e.g., `UNC-54`) or a UniProt ID.
-    2.  **Stress Condition:** Select the specific experimental comparison (e.g., *wt heat-shock* or *aging*).
+    1.  **Search Query:** Enter a *C. elegans* gene symbol (e.g., `UNC-54`) or a UniProt ID. An exact match is shown first; other proteins that contain the query are listed below the title.
+    2.  **Stress Condition:** Select the specific experimental comparison (e.g., *wt day9/wt day1* for aging or *Q40/wt* for polyQ). Each comparison is described under **About this comparison** on the Search page.
     3.  **Filter Settings:**
-        * **Fold-change cutoff:** Set the threshold for magnitude of change (default: 1.0).
+        * **Fold-change cutoff:** Set the threshold for magnitude of change (default: 1.0, a 2-fold change).
         * **AdjPval cutoff:** Set the threshold for statistical significance (default: 0.05).
     4.  **Visualization:** Toggle between "Heatmap" (intensity) or "Peptide type" coloring modes.
     """)
 
     st.markdown("---")
 
-    st.markdown("### 3. Interactive Dashboard")
+    st.markdown("### 3. Result Summary")
+    st.markdown("""
+    The summary above the structure explains the result for the selected protein and comparison:
+
+    * **Changed peptides:** How many peptides of the protein were quantified, how many change in PK accessibility at your filter settings, and how many become less or more accessible.
+    * **What this means:** A plain-language reading of the direction of change, and the largest changes with their residue positions.
+    * **In the whole proteome:** How many peptides and proteins change in the same comparison, for context.
+    * **Changed peptides table:** Position, sequence, peptide type, fold change and FDR of every changed peptide.
+
+    A **positive** value means a peptide is **less** PK-accessible (protected) and a **negative** value means it is **more** PK-accessible (exposed). See *How to Read a Change in PK Accessibility* on the **About** page.
+    """)
+
+    st.markdown("---")
+
+    st.markdown("### 4. Interactive Dashboard")
     st.markdown("""
     The main view connects structural locations with mass spectrometry data:
 
     * **The Structure (Left):** An AlphaFold2 predicted model of the protein.
-    * **The Volcano Plot (Right):** * **Dots:** Represent individual peptides.
+    * **The Volcano Plot (Right):**
+        * **Dots:** Represent individual peptides.
         * **Grey dots:** Non-significant peptides (below your filter settings).
-        * **Colored dots:** Significant peptides.
-    
+        * **Colored dots:** Significant peptides. In the heatmap mode, red marks less PK-accessible and blue marks more PK-accessible peptides.
+        * **X axis:** Less PK-accessible peptides are on the right and more PK-accessible peptides are on the left.
+
     **How to Interact:**
     * **Hover over the Plot:** Hovering over a dot highlights that specific peptide sequence in **Yellow** on the 3D structure.
     * **Hover over the Structure:** Hovering over the protein residues highlights the corresponding data point on the volcano plot (the dot becomes larger).
@@ -641,12 +1189,24 @@ elif page == "Guides":
 
     st.markdown("---")
 
-    st.markdown("### 4. Abundance Data")
+    st.markdown("### 5. Linear Peptide Map")
+    st.markdown("""
+    Below the dashboard, the same peptides are drawn along the protein sequence:
+
+    * **Peptide bars:** Each bar is one peptide at its residue positions. Bars pointing up are less PK-accessible and bars pointing down are more PK-accessible; the height is the log₂ change. Colored bars pass your filter settings (dashed lines) and grey bars do not.
+    * **Domain bar:** The protein domains are drawn below the peptides on the residue axis, so you can see which domains carry the changes. Domains come from InterPro (entries of type *domain*; structural superfamilies for proteins without one). HSP90 (DAF-21), RPN-1, RPN-13 and RAD-23 use the domain boundaries of the study's figures.
+    * **Domains table:** Lists every domain with its residues and the number of quantified and changed peptides that overlap it.
+    """)
+
+    st.markdown("---")
+
+    st.markdown("### 6. Abundance Data")
     st.markdown("""
     Scroll to the bottom of the Search page to view static bar charts:
-    * **Solubility Changes:** Compares abundance in Soluble vs. Pellet fractions.
+    * **Solubility Changes:** Compares abundance in Soluble vs. Pellet fractions. More protein in the pellet, or less in the soluble fraction, means the protein has become more insoluble.
     * **Total Abundance:** Shows changes in the overall protein levels.
-    * *P-values represent the statistical significance of these specific changes.*
+    * *The p above each bar is the FDR-adjusted P-value of that change. A fraction that was not measured in a comparison is left out.*
+    * The text below the charts states whether solubility and total abundance change at your filter settings.
     """)
 
 elif page == "Search":
@@ -677,11 +1237,17 @@ elif page == "Search":
         st.markdown("<h2 style='text-align: center; color: #19CFE2;'>Structure Viewer</h2>", unsafe_allow_html=True)
         st.info("Type a C. elegans gene name or UniProt ID in the **sidebar** to explore a protein.")
     else:
-        # Search Logic
-        hits = df[
-            df["uniprot_id"].str.contains(query, case=False, na=False)
-            | df["gene"].str.contains(query, case=False, na=False)
+        # Search Logic (an exact gene or UniProt match is shown first)
+        query_clean = query.strip()
+        exact_hits = df[
+            (df["uniprot_id"].str.upper() == query_clean.upper())
+            | (df["gene"] == query_clean.upper())
         ]
+        partial_hits = df[
+            df["uniprot_id"].str.contains(query_clean, case=False, na=False, regex=False)
+            | df["gene"].str.contains(query_clean, case=False, na=False, regex=False)
+        ]
+        hits = exact_hits if not exact_hits.empty else partial_hits
 
         if hits.empty:
             st.error(f"No protein found for '{query}'.")
@@ -689,36 +1255,131 @@ elif page == "Search":
             protein = hits.iloc[0]
             uniprot = protein["uniprot_id"]
             gene = protein["gene"]
-            
+
             # Retrieve Description safely
             desc = protein["desc"] if "desc" in protein else ""
-            
+
             # --- Header Display ---
             if desc:
                 st.markdown(f"### Protein: **{gene}** ({desc}) ([{uniprot}](https://www.uniprot.org/uniprot/{uniprot}))")
             else:
                 st.markdown(f"### Protein: **{gene}** ([{uniprot}](https://www.uniprot.org/uniprot/{uniprot}))")
 
+            # Other proteins that contain the query
+            other_genes = [g for g in partial_hits["gene"].drop_duplicates().tolist() if g != gene]
+            if other_genes:
+                shown = ", ".join(other_genes[:12])
+                more = f" and {len(other_genes) - 12} more" if len(other_genes) > 12 else ""
+                st.caption(f"Other proteins matching '{query_clean}': {shown}{more}. Type the full name to see one of them.")
+            other_entries = [u for u in df.loc[df["gene"] == gene, "uniprot_id"].drop_duplicates().tolist() if u != uniprot]
+            if other_entries:
+                st.caption(f"{gene} has other UniProt entries in the data: {', '.join(other_entries[:8])}. Search by UniProt ID to see them.")
+
             st.markdown("#### Protein Conformational Changes")
-            
+
             # --- Filtering ---
             avg_col = f"AvgLog₂({selected_condition}).conformation"
             pval_col = f"AdjPval({selected_condition}).conformation"
             prot_all = df[df["uniprot_id"] == uniprot]
-            
-            # Identify Significant vs Non-Significant
-            peps = prot_all.copy()
+
+            # Identify Significant vs Non-Significant (peptides quantified in this comparison)
+            peps = prot_all[prot_all[avg_col].notna() & prot_all[pval_col].notna()].copy()
             peps["is_sig"] = (peps[avg_col].abs() >= fc_cutoff) & (peps[pval_col] <= p_cutoff)
-            
-            sig_count = peps["is_sig"].sum()
-            
-            if peps.empty:
+
+            sig_count = int(peps["is_sig"].sum())
+            n_quant = len(peps)
+            n_less = int((peps["is_sig"] & (peps[avg_col] > 0)).sum())
+            n_more = int((peps["is_sig"] & (peps[avg_col] < 0)).sum())
+            pos_label, neg_label = direction_labels(selected_condition)
+            change_suffix = " with age in Q35 than in WT" if selected_condition == INTERACTION_CONDITION else ""
+            fold_cutoff_text = f"{2 ** fc_cutoff:.3g}-fold"
+
+            if prot_all.empty:
                   st.warning("No peptides found for this protein.")
+            elif peps.empty:
+                  st.info(f"No peptide of {gene} was quantified in this comparison ({len(prot_all)} {'peptide' if len(prot_all) == 1 else 'peptides'} in the other comparisons).")
             else:
                   if sig_count > 0:
-                      st.success(f"{sig_count} significant peptides found out of {len(peps)} total.")
+                      st.success(
+                          f"**{sig_count} of {n_quant}** quantified peptides change in PK accessibility "
+                          f"(at least {fold_cutoff_text}, FDR ≤ {p_cutoff:g}): "
+                          f"**{n_less}** {pos_label} and **{n_more}** {neg_label}."
+                      )
                   else:
-                      st.info(f"No significant peptides found (Total: {len(peps)}). Adjust filters to see changes.")
+                      st.info(f"No significant peptides found ({n_quant} peptides quantified). Adjust filters to see changes.")
+
+            # --- Explanation of the result ---
+            sig_peps = peps[peps["is_sig"]].sort_values(["Start position", "End position"])
+            at_mutation_site = mutation_site_mask(gene, selected_condition, sig_peps)
+            read_peps = sig_peps[~at_mutation_site]
+            if not peps.empty:
+                reading = interpret_protein(
+                    gene, n_quant,
+                    int((read_peps[avg_col] > 0).sum()), int((read_peps[avg_col] < 0).sum()),
+                    selected_condition
+                )
+                if sig_count > 0 and read_peps.empty:
+                    reading = "The changed peptides all lie at the mutation site (see the note below)."
+                st.markdown(f"**What this means:** {reading}")
+
+                if not read_peps.empty:
+                    top = read_peps.reindex(read_peps[avg_col].abs().sort_values(ascending=False).index).head(3)
+                    top_text = "; ".join(
+                        f"residues {int(r['Start position'])}–{int(r['End position'])} "
+                        f"({fold_text(r[avg_col])} {'less' if r[avg_col] > 0 else 'more'} accessible{change_suffix})"
+                        for _, r in top.iterrows()
+                    )
+                    largest = "Largest change" if len(top) == 1 else "Largest changes"
+                    st.markdown(f"**{largest}:** {top_text}.")
+
+                if at_mutation_site.any():
+                    site_text = " and ".join(
+                        f"{int(r['Start position'])}–{int(r['End position'])}"
+                        for _, r in sig_peps[at_mutation_site].iterrows()
+                    )
+                    st.markdown(f"**Note:** {MUTATION_SITE_NOTE} Here this applies to residues {site_text}.")
+
+            cond_stats = condition_summary(fc_cutoff, p_cutoff)
+            if selected_condition in cond_stats.index:
+                cs = cond_stats.loc[selected_condition]
+                if cs["peptides_changed"] > 0:
+                    st.markdown(
+                        f"**In the whole proteome:** this comparison changes {cs['peptides_changed']:,} of "
+                        f"{cs['peptides_quantified']:,} quantified peptides "
+                        f"({pct_text(cs['peptides_changed'], cs['peptides_quantified'])}), in {cs['proteins_changed']:,} of "
+                        f"{cs['proteins_quantified']:,} proteins ({pct_text(cs['proteins_changed'], cs['proteins_quantified'])}). "
+                        f"{pct_text(cs['less'], cs['peptides_changed'])} of the changed peptides are {pos_label}."
+                    )
+                else:
+                    st.markdown(
+                        f"**In the whole proteome:** no peptide passes these cutoffs in this comparison "
+                        f"({cs['peptides_quantified']:,} peptides quantified)."
+                    )
+
+            with st.expander("About this comparison"):
+                st.markdown(f"**{selected_condition}.** {describe_condition(selected_condition)}")
+                finding = CONDITION_FINDINGS.get(condition_group(selected_condition))
+                if finding:
+                    st.markdown(finding)
+
+            if sig_count > 0:
+                with st.expander(f"Changed peptides of {gene} ({sig_count})"):
+                    peptide_table = pd.DataFrame({
+                        "Residues": [f"{int(s)}–{int(e)}" for s, e in zip(sig_peps["Start position"], sig_peps["End position"])],
+                        "Peptide": sig_peps["Peptide sequence"].astype(str).tolist(),
+                        "Type": ["fully tryptic" if str(t).lower().startswith("full") else "semi-tryptic" for t in sig_peps["Peptide type"]],
+                        "Log₂": [f"{float(v):+.2f}" for v in sig_peps[avg_col]],
+                        "Change": [f"{fold_text(v)} {'less' if v > 0 else 'more'} accessible" for v in sig_peps[avg_col]],
+                        "FDR": [f"{float(v):.1e}" for v in sig_peps[pval_col]],
+                    })
+                    if at_mutation_site.any():
+                        peptide_table["Note"] = ["G387R site (trypsin cleavage)" if flag else "" for flag in at_mutation_site]
+                    st.dataframe(peptide_table, hide_index=True)
+                    st.caption(f"Positive Log₂ values mean {pos_label} and negative values mean {neg_label}. "
+                               "The dots flank the peptide: the residue before the first dot and after the last dot are its neighbors in the protein.")
+
+            with st.expander("How to read a change in PK accessibility"):
+                st.markdown(DIRECTION_HELP)
 
             # --- Prepare Data for Visualization ---
             viz_data = []
@@ -779,7 +1440,7 @@ elif page == "Search":
                 html_view = render_interactive_dashboard(
                     structure_text, file_format, viz_df, fc_cutoff, p_cutoff, selected_condition
                 )
-                components.html(html_view, height=650)
+                show_html(html_view, 650)
                 
                 # Legend for Colors (Only show if Heatmap is active and there are sig peptides)
                 if color_mode == "Fold-change heatmap" and sig_count > 0:
@@ -792,9 +1453,75 @@ elif page == "Search":
                           cb1.ax.tick_params(labelsize=6)
                           for label in cb1.ax.get_xticklabels():
                               label.set_fontname('Arial')
-                          st.pyplot(fig_cb, use_container_width=False)
-                
+                          show_fig(fig_cb)
+                          plt.close(fig_cb)
+                    st.caption(f"Peptide colors: red (positive) = {pos_label}; blue (negative) = {neg_label}; grey = not significant.")
+                elif color_mode == "Peptide type (red/cyan)" and sig_count > 0:
+                    st.caption("Peptide colors: red = fully tryptic; cyan = semi-tryptic; grey = not significant. The direction of change is shown on the volcano plot.")
+
                 st.info("💡 **Interactive:** Hover over a dot on the volcano plot to see it on the structure. Grey dots are non-significant.")
+
+            # --- Linear Peptide Map (peptides and domains along the sequence) ---
+            if not viz_df.empty:
+                st.markdown("---")
+                st.markdown("#### Linear Peptide Map")
+
+                domains, protein_length, domain_source, domains_available = get_protein_domains(uniprot)
+                map_length = int(max(
+                    protein_length or 0,
+                    viz_df["end"].max(),
+                    max((d["end"] for d in domains), default=0),
+                ))
+                n_domain_rows = assign_domain_rows(domains)
+
+                with plt.rc_context(MAP_FONT):
+                    fig_map = draw_linear_map(gene, selected_condition, viz_df, domains, n_domain_rows, map_length,
+                                              fc_cutoff, pos_label, neg_label)
+                    show_fig_wide(fig_map)
+                plt.close(fig_map)
+
+                map_caption = (
+                    "Each bar is one peptide, drawn at its residues; the height is the log₂ change. Colored bars pass "
+                    "the cutoffs (dashed lines) and have the same colors as on the structure; grey bars do not."
+                )
+                site_bars = viz_df[mutation_site_mask(
+                    gene, selected_condition,
+                    viz_df.rename(columns={"start": "Start position", "end": "End position"})
+                )]
+                if not site_bars.empty:
+                    map_caption += (
+                        f" The bars at residues {int(site_bars['start'].min())}–{int(site_bars['end'].max())} report "
+                        "the G387R mutation site itself, not a change in PK accessibility."
+                    )
+                if domains:
+                    map_caption += f" Domains below the peptides: {domain_source}."
+                elif domains_available:
+                    map_caption += " InterPro has no domain annotation for this protein."
+                else:
+                    map_caption += " The domain annotation could not be loaded from InterPro just now, so the map is shown without domains."
+                st.caption(map_caption)
+
+                if domains:
+                    with st.expander(f"Domains of {gene} ({len(domains)})"):
+                        quant_start, quant_end = viz_df["start"], viz_df["end"]
+                        domain_rows = []
+                        for dom in sorted(domains, key=lambda d: (d["start"], d["end"])):
+                            overlaps = (quant_start <= dom["end"]) & (quant_end >= dom["start"])
+                            domain_rows.append({
+                                "Domain": dom["name"],
+                                "InterPro": dom["accession"],
+                                "Residues": f"{dom['start']}–{dom['end']}",
+                                "Peptides quantified": int(overlaps.sum()),
+                                "Peptides changed": int((overlaps & viz_df["is_significant"]).sum()),
+                            })
+                        domain_table = pd.DataFrame(domain_rows)
+                        if not domain_table["InterPro"].astype(bool).any():
+                            domain_table = domain_table.drop(columns=["InterPro"])
+                        st.dataframe(domain_table, hide_index=True)
+                        notes = ["A peptide is counted for a domain when it overlaps the domain by at least one residue."]
+                        if n_domain_rows > MAX_DOMAIN_ROWS:
+                            notes.append(f"The map shows {MAX_DOMAIN_ROWS} rows of overlapping domains; the table lists all of them.")
+                        st.caption(" ".join(notes))
 
             # --- Abundance Plot ---
             st.markdown("---")
@@ -810,22 +1537,35 @@ elif page == "Search":
 
             if not prot_abun.empty:
                 # 2. Helper to fetch Data
+                # Returns (None, None) when the fraction was not measured for this protein and comparison
                 def get_data(suffix):
                     fc_col = f"AvgLog₂({selected_condition}).{suffix}"
-                    fc = 0.0
-                    if fc_col in prot_abun.columns and pd.notna(prot_abun[fc_col].values[0]):
-                        fc = float(prot_abun[fc_col].values[0])
-                    
                     pval_col = f"AdjPval({selected_condition}).{suffix}"
-                    pval = 1.0 
+                    if fc_col not in prot_abun.columns or pd.isna(prot_abun[fc_col].values[0]):
+                        return None, None
+                    fc = float(prot_abun[fc_col].values[0])
+
+                    pval = 1.0
                     if pval_col in prot_abun.columns and pd.notna(prot_abun[pval_col].values[0]):
                         pval = float(prot_abun[pval_col].values[0])
-                    
+
                     return fc, pval
 
                 fc_sol, p_sol = get_data("soluble")
                 fc_pel, p_pel = get_data("pellet")
                 fc_tot, p_tot = get_data("total")
+                fc_int, p_int = get_data("solubility")
+
+                def fraction_measured(suffix):
+                    return f"AvgLog₂({selected_condition}).{suffix}" in prot_abun.columns
+
+                def change_text(fc, pval, up_word, down_word):
+                    if fc is None:
+                        return "not quantified"
+                    stats = f"log₂ = {fc:+.2f}, FDR = " + (f"{pval:.1e}" if pval < 0.001 else f"{pval:.3f}")
+                    if abs(fc) >= fc_cutoff and pval <= p_cutoff:
+                        return f"**{up_word if fc > 0 else down_word}** ({fold_text(fc)}; {stats})"
+                    return f"no change at these cutoffs ({stats})"
 
                 # 3. Setup Columns
                 ab_col1, ab_col2 = st.columns(2)
@@ -885,29 +1625,65 @@ elif page == "Search":
                 with ab_col1:
                     st.markdown("#### Solubility Changes") 
                     
-                    fig1, ax1 = plt.subplots(figsize=(1.8, 1.8))
-                    
-                    plot_with_pval(ax1, [0, 1], [fc_sol, fc_pel], [p_sol, p_pel], 
-                                   ["Soluble", "Pellet"], ylabel_text=dynamic_ylabel, bar_width=0.6)
-                    
-                    st.pyplot(fig1, use_container_width=False)
+                    # Only the fractions that were measured are drawn
+                    sol_bars = [(label, fc, p) for label, fc, p in
+                                [("Soluble", fc_sol, p_sol), ("Pellet", fc_pel, p_pel)] if fc is not None]
+
+                    if sol_bars:
+                        fig1, ax1 = plt.subplots(figsize=(1.8, 1.8))
+
+                        plot_with_pval(ax1, list(range(len(sol_bars))), [b[1] for b in sol_bars], [b[2] for b in sol_bars],
+                                       [b[0] for b in sol_bars], ylabel_text=dynamic_ylabel, bar_width=0.6)
+                        if len(sol_bars) == 1:
+                            ax1.set_xlim(-1, 1)
+
+                        show_fig(fig1)
+                        plt.close(fig1)
+                    else:
+                        st.write("No solubility data for this protein in this comparison.")
 
                 # --- PLOT 2: Total Abundance Changes ---
                 with ab_col2:
                     # 1. Title
                     st.markdown("#### Total Abundance Changes")
-                    
-                    # 2. Create Plot
-                    fig2, ax2 = plt.subplots(figsize=(1, 1.8))
-                    
-                    # 3. Plot Data
-                    plot_with_pval(ax2, [0], [fc_tot], [p_tot], 
-                                   ["Total"], ylabel_text=dynamic_ylabel, bar_width=0.5)
 
-                    # 4. CRITICAL FIX: Set x-limits to add whitespace
-                    ax2.set_xlim(-1, 1)
+                    if fc_tot is not None:
+                        # 2. Create Plot
+                        fig2, ax2 = plt.subplots(figsize=(1, 1.8))
 
-                    st.pyplot(fig2, use_container_width=False)
+                        # 3. Plot Data
+                        plot_with_pval(ax2, [0], [fc_tot], [p_tot],
+                                       ["Total"], ylabel_text=dynamic_ylabel, bar_width=0.5)
+
+                        # 4. CRITICAL FIX: Set x-limits to add whitespace
+                        ax2.set_xlim(-1, 1)
+
+                        show_fig(fig2)
+                        plt.close(fig2)
+                    else:
+                        st.write("No total abundance data for this protein in this comparison.")
+
+                # --- Explanation of the abundance result ---
+                if selected_condition == INTERACTION_CONDITION:
+                    st.markdown("Solubility and total abundance are not available for the genotype × age interaction. "
+                                "Select one of the *Q35 day…/wt day1* or *wt day…/wt day1* comparisons to see them.")
+                else:
+                    cutoff_text = f"at least {fold_cutoff_text}, FDR ≤ {p_cutoff:g}"
+                    if fc_int is not None:
+                        st.markdown(f"**Solubility of {gene}:** {change_text(fc_int, p_int, 'more soluble', 'more insoluble')}. "
+                                    "This value integrates the two fractions as in the study: the pellet change is used when it is "
+                                    "significant, otherwise the soluble change. A positive value means more soluble.")
+                    elif fc_sol is not None and not fraction_measured("pellet"):
+                        st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
+                                    "The pellet fraction was not analyzed in this comparison.")
+                    elif fc_sol is not None or fc_pel is not None:
+                        st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
+                                    f"**Pellet fraction:** {change_text(fc_pel, p_pel, 'increased', 'decreased')}.")
+                    st.markdown(f"**Total abundance of {gene}:** {change_text(fc_tot, p_tot, 'increased', 'decreased')}.")
+                    st.caption(f"The p above each bar is the FDR-adjusted P-value. Changes are called at the filter settings in the sidebar ({cutoff_text}). "
+                               "Soluble and pellet values are corrected for the change in total abundance, so they show how the "
+                               "protein partitions between the fractions: more protein in the pellet, or less in the soluble "
+                               "fraction, means the protein has become more insoluble.")
 
             else:
                 st.write("No abundance data available.")

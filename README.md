@@ -9,7 +9,7 @@ It integrates:
   
   Protein-level abundance (soluble / pellet / total)
   
-  Interactive 3D visualization with py3Dmol
+  Interactive 3D visualization with 3Dmol.js
   
   Volcano plots for conformation changes
   
@@ -17,8 +17,18 @@ It integrates:
   
   Fold-change heatmap coloring or peptide-type coloring
 
-This tool was developed to explore large-scale proteome conformation datasets across aging, polyQ proteotoxicity, heat shock, myosin-ts, and paramyosin-ts models.
+  Result summaries: how many peptides of a protein change in PK accessibility, in which direction, and what that means
+
+  Linear peptide map: peptides drawn along the sequence over the protein domains (InterPro)
+
+This tool was developed to explore large-scale proteome conformation datasets across aging, polyQ proteotoxicity (Q24, Q35, Q40), aging of Q35 animals, and the temperature-sensitive myosin mutant (myosin-ts).
+
+Data
+
+The app reads `Table_S1A.xlsx`, a copy of Table S1 of the manuscript (peptide-level conformation data and protein-level solubility and abundance data).
+
+Direction of change: a positive log2 value means decreased (less) PK accessibility and a negative value means increased (more) PK accessibility.
 
 🚀 Live App (Streamlit Cloud)
-https://proteinwhisperapp-g949efa9imn35reycubkov.streamlit.app/
+https://proteinwhisper.streamlit.app/
 
