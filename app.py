@@ -9,6 +9,7 @@ except Exception:  # removed in newer Streamlit versions; st.iframe is used inst
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
+import io
 import json
 import os
 import time
@@ -164,10 +165,24 @@ st.markdown('<div class="logo-text">ProteinWhisper</div>', unsafe_allow_html=Tru
 # ============================================================
 # Data Loading & Caching
 # ============================================================
-@st.cache_data
-def load_table():
+DATA_FILE = "Table_S1A.xlsx"
+
+def data_file_signature():
+    """Size and modification time of the data file.
+
+    The cached tables and summaries are tied to this value, so a replaced data file is read at the next
+    page load. Without it, a running app keeps the table it loaded first, even after an update.
+    """
     try:
-        df = pd.read_excel("Table_S1A.xlsx", header=3)
+        info = os.stat(DATA_FILE)
+        return (info.st_size, int(info.st_mtime))
+    except OSError:
+        return None
+
+@st.cache_data(max_entries=1)
+def load_table(signature):
+    try:
+        df = pd.read_excel(DATA_FILE, header=3)
         df["uniprot_id"] = df["Protein ID"].astype(str).str.split("|").str[1].str.strip()
         
         # Force Uppercase for Gene Symbol
@@ -185,18 +200,19 @@ def load_table():
     except FileNotFoundError:
         return pd.DataFrame()
 
-@st.cache_data
-def load_abundance_table():
+@st.cache_data(max_entries=1)
+def load_abundance_table(signature):
     try:
-        df2 = pd.read_excel("Table_S1A.xlsx", sheet_name="Protein-level data", header=3)
+        df2 = pd.read_excel(DATA_FILE, sheet_name="Protein-level data", header=3)
         df2["uniprot_id"] = df2["Protein ID"].astype(str).str.split("|").str[1].str.strip()
         df2["gene"] = df2["Gene symbol"].astype(str).str.replace("CELE_", "", regex=False).str.strip().str.upper()
         return df2
     except:
         return pd.DataFrame()
 
-df = load_table()
-abun_df = load_abundance_table()
+DATA_SIGNATURE = data_file_signature()
+df = load_table(DATA_SIGNATURE)
+abun_df = load_abundance_table(DATA_SIGNATURE)
 
 # Stop if data didn't load
 if df.empty:
@@ -298,8 +314,8 @@ def pct_text(part, whole):
     return f"{value:.1f}%" if value < 10 else f"{value:.0f}%"
 
 @st.cache_data(show_spinner=False)
-def condition_summary(fc_cutoff, p_cutoff):
-    """Peptides and proteins with changed PK accessibility in every comparison."""
+def condition_summary(fc_cutoff, p_cutoff, signature):
+    """Peptides and proteins with changed PK accessibility in every comparison (recomputed when the data file changes)."""
     rows = []
     for cond in conditions:
         avg = df[f"AvgLog₂({cond}).conformation"]
@@ -677,6 +693,79 @@ def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cu
     axis.spines["bottom"].set_visible(True)
     axis.spines["bottom"].set_linewidth(0.6)
     axis.set_xlabel(f"{gene} residue", fontsize=FS)
+    return fig
+
+# ============================================================
+# Solubility and total abundance strip
+# ============================================================
+ABUND_UP, ABUND_DOWN = "#C8433B", "#4A6FD0"            # increase / decrease that passes the filter settings
+ABUND_NS_FILL, ABUND_NS_EDGE = "#D9D9D9", "#8C8C8C"     # change that does not pass them
+ABUND_INK, ABUND_META = "#222222", "#6B6B6B"
+ABUND_DPI, ABUND_PX_PER_IN = 200, 100                   # drawn at 200 dpi, shown at half that size (sharp on any screen)
+
+def fdr_text(pval):
+    if pval < 0.001:
+        return f"{pval:.0e}".replace("e-0", "e-")
+    return f"{pval:.2g}"
+
+def draw_abundance_strip(rows, condition, fc_cutoff, p_cutoff):
+    """Soluble, pellet and total abundance on one log2 axis.
+
+    rows: dicts with label, fc (mean log2 change), p (adjusted P-value) and reps (the replicate values).
+    A bar is colored when it passes the cutoffs; the change and the FDR are written at the right.
+    """
+    FS, FS2, FS3 = 10, 9, 8          # points; on the page 1 point is about 1.4 px
+    n = len(rows)
+    W, LEFT, PLOT, ROW, TOP, BOT = 4.8, 0.66, 2.15, 0.28, 0.06, 0.50
+    gap = 0.10 if n > 1 and rows[-1]["label"] == "Total" else 0.0
+    H = TOP + n * ROW + gap + BOT
+    fig = plt.figure(figsize=(W, H), dpi=ABUND_DPI)
+    ax = fig.add_axes([LEFT / W, BOT / H, PLOT / W, (n * ROW + gap) / H])
+
+    centers, y = [], n * ROW + gap
+    for i, row in enumerate(rows):
+        if gap and i == n - 1:
+            y -= gap
+        y -= ROW
+        centers.append(y + ROW / 2)
+
+    for row, yc in zip(rows, centers):
+        passed = abs(row["fc"]) >= fc_cutoff and row["p"] <= p_cutoff
+        face = (ABUND_UP if row["fc"] > 0 else ABUND_DOWN) if passed else ABUND_NS_FILL
+        ax.barh(yc, row["fc"], height=ROW * 0.62, color=face, edgecolor=face if passed else ABUND_NS_EDGE,
+                linewidth=0.6, zorder=2)
+        if row["reps"]:
+            spread = np.linspace(-1, 1, len(row["reps"])) * ROW * 0.16 if len(row["reps"]) > 1 else np.zeros(1)
+            ax.scatter(row["reps"], yc + spread, s=9, color=ABUND_INK, edgecolor="white", linewidth=0.4, zorder=3)
+        fold = 2 ** abs(row["fc"])
+        change = ("↑ " if row["fc"] > 0 else "↓ ") + (f"{fold:.1f}-fold" if fold < 100 else f"{fold:.0f}-fold")
+        ax.text(1.04, yc, change, transform=ax.get_yaxis_transform(), ha="left", va="center", fontsize=FS2,
+                color=ABUND_INK if passed else ABUND_META, fontweight="bold" if passed else "normal")
+        ax.text(1.04 + 0.98 / PLOT, yc, f"FDR {fdr_text(row['p'])}", transform=ax.get_yaxis_transform(),
+                ha="left", va="center", fontsize=FS2, color=ABUND_META)
+
+    ax.axvline(0, color="0.35", linewidth=0.6, zorder=4)
+    if fc_cutoff > 0:
+        for guide in (-fc_cutoff, fc_cutoff):
+            ax.axvline(guide, color="0.6", linewidth=0.6, linestyle=(0, (3, 2)), zorder=1)
+    everything = [x for row in rows for x in [row["fc"], *row["reps"]]]
+    lo = min(min(everything), -fc_cutoff, 0.0)
+    hi = max(max(everything), fc_cutoff, 0.0)
+    pad = 0.08 * (hi - lo) if hi > lo else 0.5
+    ax.set_xlim(lo - pad, hi + pad)
+    ax.set_ylim(0, n * ROW + gap)
+    ax.set_yticks(centers)
+    ax.set_yticklabels([row["label"] for row in rows], fontsize=FS)
+    ax.tick_params(axis="y", length=0, pad=5)
+    ax.tick_params(axis="x", labelsize=FS3, width=0.6, length=3, direction="out")
+    if (hi - lo) + 2 * pad <= 7:
+        ax.xaxis.set_major_locator(plt.MultipleLocator(1))
+    else:
+        ax.xaxis.set_major_locator(plt.MaxNLocator(nbins=6, integer=True))
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_linewidth(0.6)
+    ax.set_xlabel(f"Log₂ ({condition})", fontsize=FS2, labelpad=2)
     return fig
 
 def show_fig(fig):
@@ -1099,7 +1188,7 @@ if page == "About":
     All counts are computed from the data shown on this site.
     """)
 
-    summary = condition_summary(1.0, 0.05)
+    summary = condition_summary(1.0, 0.05, DATA_SIGNATURE)
     table_lines = [
         "| Comparison | Peptides quantified | Peptides changed | Less PK-accessible | More PK-accessible | Proteins changed | Share of quantified proteins |",
         "|:--|--:|--:|--:|--:|--:|--:|",
@@ -1202,11 +1291,11 @@ elif page == "Guides":
 
     st.markdown("### 6. Abundance Data")
     st.markdown("""
-    Scroll to the bottom of the Search page to view static bar charts:
-    * **Solubility Changes:** Compares abundance in Soluble vs. Pellet fractions. More protein in the pellet, or less in the soluble fraction, means the protein has become more insoluble.
-    * **Total Abundance:** Shows changes in the overall protein levels.
-    * *The p above each bar is the FDR-adjusted P-value of that change. A fraction that was not measured in a comparison is left out.*
-    * The text below the charts states whether solubility and total abundance change at your filter settings.
+    At the bottom of the Search page, one chart shows the soluble fraction, the pellet fraction and the total abundance of the protein on a shared log₂ scale:
+    * **Soluble and Pellet:** More protein in the pellet, or less in the soluble fraction, means the protein has become more insoluble.
+    * **Total:** The change in the overall protein level.
+    * **Bars and points:** Each bar is the mean log₂ change and each point is one biological replicate. A bar is colored when the change passes your filter settings (red for an increase, blue for a decrease) and grey when it does not. The fold change and the FDR (adjusted P-value) are written beside each bar. A fraction that was not measured in a comparison is left out.
+    * The text beside the chart states whether solubility and total abundance change at your filter settings.
     """)
 
 elif page == "Search":
@@ -1339,7 +1428,7 @@ elif page == "Search":
                     )
                     st.markdown(f"**Note:** {MUTATION_SITE_NOTE} Here this applies to residues {site_text}.")
 
-            cond_stats = condition_summary(fc_cutoff, p_cutoff)
+            cond_stats = condition_summary(fc_cutoff, p_cutoff, DATA_SIGNATURE)
             if selected_condition in cond_stats.index:
                 cs = cond_stats.loc[selected_condition]
                 if cs["peptides_changed"] > 0:
@@ -1567,120 +1656,59 @@ elif page == "Search":
                         return f"**{up_word if fc > 0 else down_word}** ({fold_text(fc)}; {stats})"
                     return f"no change at these cutoffs ({stats})"
 
-                # 3. Setup Columns
-                ab_col1, ab_col2 = st.columns(2)
+                def get_reps(suffix):
+                    rep_cols = [c for c in prot_abun.columns
+                                if c.startswith(f"Log₂({selected_condition}).replicate") and c.endswith(f".{suffix}")]
+                    if not rep_cols:
+                        return []
+                    rep_values = pd.to_numeric(prot_abun[rep_cols].iloc[0], errors="coerce").dropna()
+                    return [float(v) for v in rep_values]
 
-                # 4. Define Dynamic Y-Axis Label
-                dynamic_ylabel = f"Log\u2082 ({selected_condition})"
+                st.markdown("#### Solubility and Total Abundance Changes")
 
-                # 5. Plotting Helper
-                def plot_with_pval(ax, x, y, pvals, labels, ylabel_text=None, bar_width=0.6):
-                    # Draw Bars
-                    bars = ax.bar(x, y, fill=False, edgecolor="black", width=bar_width)
-                    ax.axhline(0, color='grey', linewidth=0.8)
-                    
-                    # X-Axis Styling (Force Arial)
-                    ax.set_xticks(x)
-                    ax.set_xticklabels(labels, fontsize=8, fontname='Arial')
-                    
-                    # Y-Axis Label (Force Arial)
-                    if ylabel_text:
-                        ax.set_ylabel(ylabel_text, fontsize=8, fontname='Arial')
-                    
-                    # General Tick Styling (Force Arial)
-                    ax.tick_params(axis='both', labelsize=8)
-                    for label in ax.get_yticklabels() + ax.get_xticklabels():
-                        label.set_fontname('Arial')
-
-                    # --- DYNAMIC TEXT OFFSET ---
-                    if len(y) > 0:
-                        y_max = max(max(y), 0)
-                        y_min = min(min(y), 0)
-                        y_range = abs(y_max - y_min)
-                        if y_range == 0: y_range = 1.0 
-                        offset = y_range * 0.05
-                    else:
-                        offset = 0.1
-
-                    # Add P-value Text (Force Arial)
-                    for bar, p in zip(bars, pvals):
-                        height = bar.get_height()
-                        p_str = f"p={p:.1e}" if p < 0.001 else f"p={p:.3f}"
-                        
-                        if height >= 0:
-                            y_pos = height + offset
-                            va = 'bottom'
-                        else:
-                            y_pos = height - offset
-                            va = 'top'
-                        
-                        ax.text(bar.get_x() + bar.get_width()/2, y_pos, p_str,
-                                ha='center', va=va, fontsize=7, fontname='Arial', color='black')
-                    
-                    # Ensure Auto-scaling
-                    ax.autoscale(enable=True, axis='y', tight=False)
-                    ax.margins(y=0.25)
-
-                # --- PLOT 1: Solubility Changes ---
-                with ab_col1:
-                    st.markdown("#### Solubility Changes") 
-                    
-                    # Only the fractions that were measured are drawn
-                    sol_bars = [(label, fc, p) for label, fc, p in
-                                [("Soluble", fc_sol, p_sol), ("Pellet", fc_pel, p_pel)] if fc is not None]
-
-                    if sol_bars:
-                        fig1, ax1 = plt.subplots(figsize=(1.8, 1.8))
-
-                        plot_with_pval(ax1, list(range(len(sol_bars))), [b[1] for b in sol_bars], [b[2] for b in sol_bars],
-                                       [b[0] for b in sol_bars], ylabel_text=dynamic_ylabel, bar_width=0.6)
-                        if len(sol_bars) == 1:
-                            ax1.set_xlim(-1, 1)
-
-                        show_fig(fig1)
-                        plt.close(fig1)
-                    else:
-                        st.write("No solubility data for this protein in this comparison.")
-
-                # --- PLOT 2: Total Abundance Changes ---
-                with ab_col2:
-                    # 1. Title
-                    st.markdown("#### Total Abundance Changes")
-
-                    if fc_tot is not None:
-                        # 2. Create Plot
-                        fig2, ax2 = plt.subplots(figsize=(1, 1.8))
-
-                        # 3. Plot Data
-                        plot_with_pval(ax2, [0], [fc_tot], [p_tot],
-                                       ["Total"], ylabel_text=dynamic_ylabel, bar_width=0.5)
-
-                        # 4. CRITICAL FIX: Set x-limits to add whitespace
-                        ax2.set_xlim(-1, 1)
-
-                        show_fig(fig2)
-                        plt.close(fig2)
-                    else:
-                        st.write("No total abundance data for this protein in this comparison.")
-
-                # --- Explanation of the abundance result ---
                 if selected_condition == INTERACTION_CONDITION:
                     st.markdown("Solubility and total abundance are not available for the genotype × age interaction. "
                                 "Select one of the *Q35 day…/wt day1* or *wt day…/wt day1* comparisons to see them.")
                 else:
+                    # 3. One strip for the fractions that were measured, with the reading beside it
+                    strip_rows = [
+                        {"label": label, "fc": fc, "p": p, "reps": get_reps(suffix)}
+                        for label, suffix, fc, p in [("Soluble", "soluble", fc_sol, p_sol),
+                                                     ("Pellet", "pellet", fc_pel, p_pel),
+                                                     ("Total", "total", fc_tot, p_tot)]
+                        if fc is not None
+                    ]
+                    ab_col1, ab_col2 = st.columns(2)
+
+                    with ab_col1:
+                        if strip_rows:
+                            with plt.rc_context(MAP_FONT):
+                                fig_ab = draw_abundance_strip(strip_rows, selected_condition, fc_cutoff, p_cutoff)
+                                strip_png = io.BytesIO()
+                                fig_ab.savefig(strip_png, format="png", dpi=ABUND_DPI)
+                            strip_width = int(round(fig_ab.get_figwidth() * ABUND_PX_PER_IN))
+                            plt.close(fig_ab)
+                            st.image(strip_png.getvalue(), width=strip_width)
+                        else:
+                            st.write("No solubility or total abundance data for this protein in this comparison.")
+
+                    with ab_col2:
+                        if fc_int is not None:
+                            st.markdown(f"**Solubility of {gene}:** {change_text(fc_int, p_int, 'more soluble', 'more insoluble')}. "
+                                        "This value integrates the two fractions as in the study: the pellet change is used when it is "
+                                        "significant, otherwise the soluble change. A positive value means more soluble.")
+                        elif fc_sol is not None and not fraction_measured("pellet"):
+                            st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
+                                        "The pellet fraction was not analyzed in this comparison.")
+                        elif fc_sol is not None or fc_pel is not None:
+                            st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
+                                        f"**Pellet fraction:** {change_text(fc_pel, p_pel, 'increased', 'decreased')}.")
+                        st.markdown(f"**Total abundance of {gene}:** {change_text(fc_tot, p_tot, 'increased', 'decreased')}.")
+
                     cutoff_text = f"at least {fold_cutoff_text}, FDR ≤ {p_cutoff:g}"
-                    if fc_int is not None:
-                        st.markdown(f"**Solubility of {gene}:** {change_text(fc_int, p_int, 'more soluble', 'more insoluble')}. "
-                                    "This value integrates the two fractions as in the study: the pellet change is used when it is "
-                                    "significant, otherwise the soluble change. A positive value means more soluble.")
-                    elif fc_sol is not None and not fraction_measured("pellet"):
-                        st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
-                                    "The pellet fraction was not analyzed in this comparison.")
-                    elif fc_sol is not None or fc_pel is not None:
-                        st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
-                                    f"**Pellet fraction:** {change_text(fc_pel, p_pel, 'increased', 'decreased')}.")
-                    st.markdown(f"**Total abundance of {gene}:** {change_text(fc_tot, p_tot, 'increased', 'decreased')}.")
-                    st.caption(f"The p above each bar is the FDR-adjusted P-value. Changes are called at the filter settings in the sidebar ({cutoff_text}). "
+                    st.caption("Each bar is the mean log₂ change and each point is one biological replicate. A bar is colored when the "
+                               f"change passes the filter settings in the sidebar ({cutoff_text}; the dashed lines mark the fold-change "
+                               "cutoff): red for an increase and blue for a decrease. FDR is the adjusted P-value. "
                                "Soluble and pellet values are corrected for the change in total abundance, so they show how the "
                                "protein partitions between the fractions: more protein in the pellet, or less in the soluble "
                                "fraction, means the protein has become more insoluble.")
