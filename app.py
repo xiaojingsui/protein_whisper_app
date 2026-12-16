@@ -455,6 +455,19 @@ def conflicting_direction_mask(starts, ends, values, changed):
     conflict[idx] = ((shared > 0) & (shared >= CONFLICT_MIN_SHARE * shorter) & opposite).any(axis=1)
     return conflict
 
+def toggle_map_conflicts():
+    """Button under the linear peptide map: add or hide the peptides with conflicting directions."""
+    st.session_state["map_show_conflicts"] = not st.session_state.get("map_show_conflicts", False)
+
+def stretch_kwargs(widget):
+    """Keyword that makes a widget fill its column (works with old and new Streamlit versions)."""
+    try:
+        if "width" in inspect.signature(widget).parameters:
+            return {"width": "stretch"}
+    except (TypeError, ValueError):
+        pass
+    return {"use_container_width": True}
+
 def show_color_key(items):
     """One line of color swatches with labels, in the style of a caption."""
     swatches = "".join(
@@ -668,9 +681,20 @@ def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cu
         ends = part["end"].astype(float).values
         # a peptide stays visible on very long proteins: at least about 2 (grey) or 4 (colored) pixels wide
         min_width = length * (0.002 if significant else 0.001)
-        ax.bar((starts + ends) / 2, part["log2fc"].astype(float).values,
-               width=np.maximum(ends - starts + 1, min_width),
-               color=list(part["color"]), linewidth=0, zorder=3 if significant else 2)
+        centers = (starts + ends) / 2
+        heights = part["log2fc"].astype(float).values
+        widths = np.maximum(ends - starts + 1, min_width)
+        colors = np.array(list(part["color"]), dtype=object)
+        flagged = np.zeros(len(part), dtype=bool)
+        if significant and "conflict" in part.columns:
+            flagged = part["conflict"].values.astype(bool)
+        if (~flagged).any():
+            ax.bar(centers[~flagged], heights[~flagged], width=widths[~flagged], color=list(colors[~flagged]),
+                   linewidth=0, zorder=3 if significant else 2)
+        if flagged.any():      # direction contradicted by an overlapping peptide: pale fill, outline in the same color
+            ax.bar(centers[flagged], heights[flagged], width=widths[flagged],
+                   color=[mcolors.to_rgba(c, 0.28) for c in colors[flagged]], edgecolor=list(colors[flagged]),
+                   linewidth=0.7, zorder=3.5)
     ax.axhline(0, color="0.35", linewidth=0.6, zorder=4)
     if fc_cutoff > 0:
         for guide in (fc_cutoff, -fc_cutoff):
@@ -1331,7 +1355,7 @@ elif page == "Guides":
 
     * **Peptide bars:** Each bar is one peptide at its residue positions. Bars pointing up are less PK-accessible and bars pointing down are more PK-accessible; the height is the log₂ change. Colored bars pass your filter settings (dashed lines) and grey bars do not.
     * **Domain bar:** The protein domains are drawn below the peptides on the residue axis, so you can see which domains carry the changes. Domains come from InterPro (entries of type *domain*; structural superfamilies for proteins without one). HSP90 (DAF-21), RPN-1, RPN-13 and RAD-23 use the domain boundaries of the study's figures.
-    * **Conflicting peptides:** When two changed peptides cover the same residues but point in opposite directions (one less and one more PK-accessible, sharing at least half of the shorter peptide), the direction there is ambiguous and both are left out of the map. They stay in the volcano plot and are marked in the table of changed peptides.
+    * **Conflicting peptides:** When two changed peptides cover the same residues but point in opposite directions (one less and one more PK-accessible, sharing at least half of the shorter peptide), the direction there is ambiguous and both are left out of the map by default. The button at the lower right of the map adds them as pale, outlined bars. They are always in the volcano plot and are marked in the table of changed peptides.
     * **Domains table:** Lists every domain with its residues and the number of quantified and changed peptides that overlap it.
     """)
 
@@ -1624,10 +1648,14 @@ elif page == "Search":
                 ))
                 n_domain_rows = assign_domain_rows(domains)
 
-                # Changed peptides that point in opposite directions at the same residues are not drawn
+                # Changed peptides that point in opposite directions at the same residues are left out
+                # unless the button under the map has added them
                 map_conflict = conflicting_direction_mask(viz_df["start"], viz_df["end"], viz_df["log2fc"], viz_df["is_significant"])
                 n_map_conflict = int(map_conflict.sum())
-                map_df = viz_df[~map_conflict]
+                show_conflicts = n_map_conflict > 0 and bool(st.session_state.get("map_show_conflicts", False))
+                map_df = viz_df.assign(conflict=map_conflict)
+                if not show_conflicts:
+                    map_df = map_df[~map_conflict]
 
                 with plt.rc_context(MAP_FONT):
                     fig_map = draw_linear_map(gene, selected_condition, map_df, domains, n_domain_rows, map_length,
@@ -1639,11 +1667,17 @@ elif page == "Search":
                     "Each bar is one peptide, drawn at its residues; the height is the log₂ change. Colored bars pass "
                     "the cutoffs (dashed lines) and have the same colors as on the structure; grey bars do not."
                 )
-                if n_map_conflict:
+                if show_conflicts:
+                    map_caption += (
+                        f" The {n_map_conflict} pale, outlined {'bar is a changed peptide' if n_map_conflict == 1 else 'bars are changed peptides'} "
+                        "whose direction conflicts with an overlapping changed peptide, so the direction at those residues is ambiguous "
+                        "(marked in the table of changed peptides)."
+                    )
+                elif n_map_conflict:
                     map_caption += (
                         f" {n_map_conflict} changed {'peptide is' if n_map_conflict == 1 else 'peptides are'} not drawn because "
                         "an overlapping changed peptide points the other way, so the direction at those residues is ambiguous; "
-                        "they stay in the volcano plot and are marked in the table of changed peptides."
+                        "the button adds them."
                     )
                 site_bars = map_df[mutation_site_mask(
                     gene, selected_condition,
@@ -1660,7 +1694,20 @@ elif page == "Search":
                     map_caption += " InterPro has no domain annotation for this protein."
                 else:
                     map_caption += " The domain annotation could not be loaded from InterPro just now, so the map is shown without domains."
-                st.caption(map_caption)
+                if n_map_conflict:
+                    caption_col, button_col = st.columns([3.4, 1])
+                    with caption_col:
+                        st.caption(map_caption)
+                    with button_col:      # lower right of the map
+                        st.button(
+                            "Hide conflicting peptides" if show_conflicts else f"Add conflicting peptides ({n_map_conflict})",
+                            key="map_conflict_button", on_click=toggle_map_conflicts,
+                            help="Changed peptides that overlap a changed peptide of the opposite direction "
+                                 "(sharing at least half of the shorter peptide).",
+                            **stretch_kwargs(st.button),
+                        )
+                else:
+                    st.caption(map_caption)
 
                 if domains:
                     with st.expander(f"Domains of {gene} ({len(domains)})"):
@@ -1674,13 +1721,13 @@ elif page == "Search":
                                 "Residues": f"{dom['start']}–{dom['end']}",
                                 "Peptides quantified": int(overlaps.sum()),
                                 "Peptides changed": int((overlaps & viz_df["is_significant"]).sum()),
-                                "Of these, conflicting (not drawn)": int((overlaps & map_conflict).sum()),
+                                "Of these, conflicting": int((overlaps & map_conflict).sum()),
                             })
                         domain_table = pd.DataFrame(domain_rows)
                         if not domain_table["InterPro"].astype(bool).any():
                             domain_table = domain_table.drop(columns=["InterPro"])
                         if not n_map_conflict:
-                            domain_table = domain_table.drop(columns=["Of these, conflicting (not drawn)"])
+                            domain_table = domain_table.drop(columns=["Of these, conflicting"])
                         st.dataframe(domain_table, hide_index=True)
                         notes = ["A peptide is counted for a domain when it overlaps the domain by at least one residue."]
                         if n_domain_rows > MAX_DOMAIN_ROWS:
