@@ -156,6 +156,43 @@ st.markdown("""
         color: #006064 !important;
         background-color: transparent !important;
     }
+
+    /* --- 7. COMPARISON CHOOSER (Compare page): chips in the colors of the site --- */
+    [data-testid="stMultiSelect"] span[data-tag],
+    [data-testid="stMultiSelect"] span[data-baseweb="tag"] {
+        background-color: #E3F1F2 !important;
+        color: #1F4B4D !important;
+    }
+    [data-testid="stMultiSelect"] span[data-tag] span,
+    [data-testid="stMultiSelect"] span[data-tag] button,
+    [data-testid="stMultiSelect"] span[data-baseweb="tag"] span {
+        color: #1F4B4D !important;
+    }
+    [data-testid="stMultiSelect"] span[data-baseweb="tag"] svg {
+        fill: #1F4B4D !important;
+    }
+
+    /* --- 8. NAVBAR IN NARROW WINDOWS: the five tabs move beside the logo instead of over it --- */
+    @media (max-width: 1120px) {
+        div[role="radiogroup"] {
+            justify-content: flex-end !important;
+            padding-right: 12px !important;
+            gap: 0.3rem !important;
+        }
+        div[role="radiogroup"] p {
+            font-size: 16px !important;
+            padding: 8px 9px;
+        }
+    }
+    @media (max-width: 760px) {
+        .logo-text {
+            display: none;
+        }
+        div[role="radiogroup"] {
+            justify-content: center !important;
+            padding-right: 0 !important;
+        }
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -472,6 +509,34 @@ def stretch_kwargs(widget):
         pass
     return {"use_container_width": True}
 
+def keep_choice(key, default, valid=None):
+    """Give a widget back the value it had when it was last on the page.
+
+    Streamlit forgets a widget while it is not drawn, for example on another tab. remember_choice keeps the
+    last value under a second name, and this function hands it back before the widget is drawn again.
+    """
+    if key in st.session_state:
+        return
+    value = st.session_state.get("kept_" + key, default)
+    if valid is not None:
+        if isinstance(value, (list, tuple)):
+            value = [v for v in value if v in valid]
+        elif value not in valid:
+            value = default
+    st.session_state[key] = value
+
+def remember_choice(key, value):
+    st.session_state["kept_" + key] = value
+
+def columns_bottom(spec):
+    """Columns whose content is aligned at the bottom (plain columns in Streamlit versions without that option)."""
+    try:
+        if "vertical_alignment" in inspect.signature(st.columns).parameters:
+            return st.columns(spec, vertical_alignment="bottom")
+    except (TypeError, ValueError):
+        pass
+    return st.columns(spec)
+
 def show_color_key(items):
     """One line of color swatches with labels, in the style of a caption."""
     swatches = "".join(
@@ -657,23 +722,8 @@ def residue_ticks(length):
         ticks = ticks[:-2] + [ticks[-1]]
     return ticks
 
-def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cutoff, pos_label, neg_label):
-    """Linear peptide map: one bar per peptide at its residues over a domain bar with the residue axis."""
-    FW = 10.0                                   # figure width in inches
-    LEFT, RIGHT = 0.85, 0.25
-    H_TOP, H_STRIP, GAP, H_ROW, H_AXIS = 0.30, 1.55, 0.10, 0.30, 0.55
-    rows = min(max(n_rows, 1), MAX_DOMAIN_ROWS)
-    FH = H_TOP + H_STRIP + GAP + rows * H_ROW + H_AXIS
-    FS = 9
-    fig = plt.figure(figsize=(FW, FH), dpi=200)
-    width = FW - LEFT - RIGHT
-
-    def add_axes(bottom_in, height_in):
-        return fig.add_axes([LEFT / FW, bottom_in / FH, width / FW, height_in / FH])
-
-    # ---- PK-accessibility strip (bar up = less accessible, bar down = more accessible) ----
-    y_strip = FH - H_TOP - H_STRIP
-    ax = add_axes(y_strip, H_STRIP)
+def draw_peptide_bars(ax, peptides_df, length):
+    """One bar per peptide at its residues: bar up = less PK-accessible, bar down = more PK-accessible."""
     values = peptides_df["log2fc"].astype(float)
     order = values.abs().sort_values(ascending=False).index
     for significant in (False, True):          # grey bars first, colored bars on top
@@ -699,26 +749,9 @@ def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cu
             ax.bar(centers[flagged], heights[flagged], width=widths[flagged],
                    color=[mcolors.to_rgba(c, 0.28) for c in colors[flagged]], edgecolor=list(colors[flagged]),
                    linewidth=0.7, zorder=3.5)
-    ax.axhline(0, color="0.35", linewidth=0.6, zorder=4)
-    if fc_cutoff > 0:
-        for guide in (fc_cutoff, -fc_cutoff):
-            ax.axhline(guide, color="0.55", linewidth=0.6, linestyle=(0, (3, 2)), zorder=1)
-    hi = max(float(values.max()) if len(values) else 0.0, fc_cutoff, 0.0) + 0.4
-    lo = min(float(values.min()) if len(values) else 0.0, -fc_cutoff, 0.0) - 0.4
-    ax.set_xlim(0.5, length + 0.5)
-    ax.set_ylim(lo, hi)
-    ax.set_xticks([])
-    ax.yaxis.set_major_locator(plt.MaxNLocator(nbins=5, integer=True))
-    ax.tick_params(axis="y", labelsize=FS, width=0.6, length=3)
-    ax.set_ylabel(f"Log₂ ({condition})", fontsize=FS)
-    for side in ("top", "right", "bottom"):
-        ax.spines[side].set_visible(False)
-    ax.spines["left"].set_linewidth(0.6)
-    ax.text(0.0, 1.03, f"Bar up: {pos_label}.   Bar down: {neg_label}.", transform=ax.transAxes,
-            fontsize=FS - 1, color="0.35", ha="left", va="bottom")
 
-    # ---- domain bar(s); the bottom one carries the residue axis ----
-    y_rows_top = y_strip - GAP
+def draw_domain_rows(fig, add_axes, y_rows_top, rows, domains, length, width, gene, FS, H_ROW):
+    """Domain bar(s) under the peptides; the bottom one carries the residue axis."""
     row_axes = []
     for i in range(rows):
         axd = add_axes(y_rows_top - (i + 1) * H_ROW, H_ROW)
@@ -768,6 +801,124 @@ def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cu
     axis.spines["bottom"].set_visible(True)
     axis.spines["bottom"].set_linewidth(0.6)
     axis.set_xlabel(f"{gene} residue", fontsize=FS)
+
+def draw_linear_map(gene, condition, peptides_df, domains, n_rows, length, fc_cutoff, pos_label, neg_label):
+    """Linear peptide map: one bar per peptide at its residues over a domain bar with the residue axis."""
+    FW = 10.0                                   # figure width in inches
+    LEFT, RIGHT = 0.85, 0.25
+    H_TOP, H_STRIP, GAP, H_ROW, H_AXIS = 0.30, 1.55, 0.10, 0.30, 0.55
+    rows = min(max(n_rows, 1), MAX_DOMAIN_ROWS)
+    FH = H_TOP + H_STRIP + GAP + rows * H_ROW + H_AXIS
+    FS = 9
+    fig = plt.figure(figsize=(FW, FH), dpi=200)
+    width = FW - LEFT - RIGHT
+
+    def add_axes(bottom_in, height_in):
+        return fig.add_axes([LEFT / FW, bottom_in / FH, width / FW, height_in / FH])
+
+    # ---- PK-accessibility strip (bar up = less accessible, bar down = more accessible) ----
+    y_strip = FH - H_TOP - H_STRIP
+    ax = add_axes(y_strip, H_STRIP)
+    values = peptides_df["log2fc"].astype(float)
+    draw_peptide_bars(ax, peptides_df, length)
+    ax.axhline(0, color="0.35", linewidth=0.6, zorder=4)
+    if fc_cutoff > 0:
+        for guide in (fc_cutoff, -fc_cutoff):
+            ax.axhline(guide, color="0.55", linewidth=0.6, linestyle=(0, (3, 2)), zorder=1)
+    hi = max(float(values.max()) if len(values) else 0.0, fc_cutoff, 0.0) + 0.4
+    lo = min(float(values.min()) if len(values) else 0.0, -fc_cutoff, 0.0) - 0.4
+    ax.set_xlim(0.5, length + 0.5)
+    ax.set_ylim(lo, hi)
+    ax.set_xticks([])
+    ax.yaxis.set_major_locator(plt.MaxNLocator(nbins=5, integer=True))
+    ax.tick_params(axis="y", labelsize=FS, width=0.6, length=3)
+    ax.set_ylabel(f"Log₂ ({condition})", fontsize=FS)
+    for side in ("top", "right", "bottom"):
+        ax.spines[side].set_visible(False)
+    ax.spines["left"].set_linewidth(0.6)
+    ax.text(0.0, 1.03, f"Bar up: {pos_label}.   Bar down: {neg_label}.", transform=ax.transAxes,
+            fontsize=FS - 1, color="0.35", ha="left", va="bottom")
+
+    # ---- domain bar(s); the bottom one carries the residue axis ----
+    draw_domain_rows(fig, add_axes, y_strip - GAP, rows, domains, length, width, gene, FS, H_ROW)
+    return fig
+
+def text_width_in(texts, fontsize):
+    """Width in inches of the widest of several one-line texts, in the font that is in use."""
+    probe = plt.figure(figsize=(1, 1), dpi=100)
+    renderer = probe.canvas.get_renderer()
+    widest = 0.0
+    for text in texts:
+        item = probe.text(0, 0, str(text), fontsize=fontsize)
+        widest = max(widest, item.get_window_extent(renderer).width / probe.dpi)
+    plt.close(probe)
+    return widest
+
+def draw_compare_map(gene, tracks, domains, n_rows, length, fc_cutoff):
+    """Peptide maps of several comparisons on one residue axis: one strip per comparison over the domain bar.
+
+    tracks: one dict per comparison with condition, group, note (text under the name), n_quant and peptides
+    (the bars to draw: start, end, log2fc, is_significant, color and conflict). Every strip has the same
+    log2 scale, so the height of a bar can be compared between comparisons.
+    """
+    FW, FS = 10.0, 9
+    FS_SMALL = FS - 1.5
+    n = len(tracks)
+    H_STRIP = 0.95 if n <= 3 else (0.72 if n <= 6 else 0.54)
+    GAP_STRIP, GAP_GROUP = 0.10, 0.10            # between strips, and added between experiments
+    H_TOP, GAP, H_ROW, H_AXIS, RIGHT = 0.32, 0.12, 0.30, 0.55, 0.25
+    label_width = max(text_width_in([t["condition"] for t in tracks], FS),
+                      text_width_in([t["note"] for t in tracks], FS_SMALL))
+    LEFT = min(max(label_width + 0.62, 1.5), 3.4)      # names, then the tick numbers of the log2 axis
+    rows = min(max(n_rows, 1), MAX_DOMAIN_ROWS)
+    group_breaks = sum(1 for a, b in zip(tracks, tracks[1:]) if a["group"] != b["group"])
+    FH = H_TOP + n * H_STRIP + (n - 1) * GAP_STRIP + group_breaks * GAP_GROUP + GAP + rows * H_ROW + H_AXIS
+    fig = plt.figure(figsize=(FW, FH), dpi=200)
+    width = FW - LEFT - RIGHT
+
+    def add_axes(bottom_in, height_in):
+        return fig.add_axes([LEFT / FW, bottom_in / FH, width / FW, height_in / FH])
+
+    drawn = [float(v) for t in tracks for v in t["peptides"]["log2fc"]] if tracks else []
+    top = max(max(drawn, default=0.0), fc_cutoff, 0.0)
+    bottom = min(min(drawn, default=0.0), -fc_cutoff, 0.0)
+    hi, lo = top + 0.4, bottom - 0.4
+    y_ticks = sorted({0, int(np.floor(top)), int(np.ceil(bottom))})      # zero and the last whole number on each side
+
+    fig.text(LEFT / FW, (FH - H_TOP + 0.07) / FH,
+             "Bar up: less PK-accessible.   Bar down: more PK-accessible.   Bar height: log₂ change, same scale in every row.",
+             fontsize=FS - 1, color="0.35", ha="left", va="bottom")
+
+    y = FH - H_TOP
+    for i, track in enumerate(tracks):
+        if i and track["group"] != tracks[i - 1]["group"]:
+            y -= GAP_GROUP
+        y -= H_STRIP
+        ax = add_axes(y, H_STRIP)
+        if len(track["peptides"]):
+            draw_peptide_bars(ax, track["peptides"], length)
+        ax.axhline(0, color="0.35", linewidth=0.6, zorder=4)
+        if fc_cutoff > 0:
+            for guide in (fc_cutoff, -fc_cutoff):
+                ax.axhline(guide, color="0.55", linewidth=0.6, linestyle=(0, (3, 2)), zorder=1)
+        ax.set_xlim(0.5, length + 0.5)
+        ax.set_ylim(lo, hi)
+        ax.set_xticks([])
+        ax.set_yticks(y_ticks)
+        ax.tick_params(axis="y", labelsize=FS_SMALL, width=0.6, length=3)
+        for side in ("top", "right", "bottom"):
+            ax.spines[side].set_visible(False)
+        ax.spines["left"].set_linewidth(0.6)
+        if track["n_quant"] == 0:
+            ax.text(0.5, 0.5, "not quantified in this comparison", transform=ax.transAxes, ha="center", va="center",
+                    fontsize=FS_SMALL, color="0.5", zorder=5)
+        x_label = (LEFT - 0.46) / FW
+        y_mid = y + H_STRIP / 2
+        fig.text(x_label, (y_mid + 0.085) / FH, track["condition"], ha="right", va="center", fontsize=FS, color="0.1")
+        fig.text(x_label, (y_mid - 0.085) / FH, track["note"], ha="right", va="center", fontsize=FS_SMALL, color="0.4")
+        y -= GAP_STRIP
+
+    draw_domain_rows(fig, add_axes, y + GAP_STRIP - GAP, rows, domains, length, width, gene, FS, H_ROW)
     return fig
 
 # ============================================================
@@ -852,6 +1003,246 @@ def show_fig(fig):
     except (TypeError, ValueError):
         pass
     st.pyplot(fig, use_container_width=False)
+
+# ============================================================
+# Peptide table for the structure, the volcano plot and the maps
+# ============================================================
+TYPE_FULL_COLOR, TYPE_SEMI_COLOR = "#E1341E", "#1ECBE1"     # peptide-type color mode: fully tryptic / semi-tryptic
+
+def build_viz_df(peps, avg_col, pval_col, color_mode, maxfc=None):
+    """One row per quantified peptide: residues, log2 change, -log10 FDR, sequence, color and significance.
+
+    peps: the peptides of one protein quantified in one comparison, with the column is_sig.
+    maxfc: range of the fold-change heatmap; by default the largest change among these peptides.
+    Returns (table, colormap, normalization); the last two are None when there is no peptide.
+    """
+    viz_data = []
+    cmap = norm = None
+    if not peps.empty:
+        fc_vals = peps[avg_col].astype(float)
+        if maxfc is None:
+            maxfc = float(fc_vals.abs().max())
+        if maxfc == 0: maxfc = 1.0
+
+        # blue (more PK-accessible, negative) - light grey - purple (less PK-accessible, positive)
+        cmap = mcolors.LinearSegmentedColormap.from_list(
+            "pk_accessibility", [PK_MORE_COLOR, PK_GRADIENT_MID, PK_LESS_COLOR])
+        norm = mcolors.TwoSlopeNorm(vmin=-maxfc, vcenter=0, vmax=maxfc)
+
+        for _, row in peps.iterrows():
+            start, end = row["Start position"], row["End position"]
+            if pd.isna(start) or pd.isna(end): continue
+
+            fc = float(row[avg_col])
+            pval = float(row[pval_col])
+            is_sig = row["is_sig"]
+
+            if not is_sig:
+                color = PK_NS_COLOR          # non-significant peptides
+            elif color_mode == COLOR_MODE_TYPE:
+                color = TYPE_FULL_COLOR if row["Peptide type"] == "full" else TYPE_SEMI_COLOR
+            elif color_mode == COLOR_MODE_HEATMAP:
+                color = mcolors.to_hex(cmap(norm(fc)))
+            else:
+                color = PK_LESS_COLOR if fc > 0 else PK_MORE_COLOR
+
+            viz_data.append({
+                "start": start,
+                "end": end,
+                "color": color,
+                "log2fc": fc,
+                "neg_log_p": -np.log10(pval + 1e-300),
+                "sequence": row["Peptide sequence"],
+                "is_significant": bool(is_sig)
+            })
+    return pd.DataFrame(viz_data), cmap, norm
+
+# ============================================================
+# Compare page: one protein across the comparisons
+# ============================================================
+def abundance_change(prot_abun, condition, suffix):
+    """Mean log2 change and adjusted P-value of a protein in one fraction, or None when there is no value."""
+    fc_col = f"AvgLog₂({condition}).{suffix}"
+    pval_col = f"AdjPval({condition}).{suffix}"
+    if prot_abun.empty or fc_col not in prot_abun.columns or pd.isna(prot_abun[fc_col].values[0]):
+        return None
+    pval = 1.0
+    if pval_col in prot_abun.columns and pd.notna(prot_abun[pval_col].values[0]):
+        pval = float(prot_abun[pval_col].values[0])
+    return float(prot_abun[fc_col].values[0]), pval
+
+COMPARE_TABLE_CSS = (
+    "<style>"
+    "table.pwc{border-collapse:collapse !important;font-size:14px;margin:0;min-width:600px;}"
+    "table.pwc th,table.pwc td{border:none !important;border-bottom:1px solid rgba(128,128,128,0.22) !important;"
+    "padding:6px 10px !important;white-space:nowrap;text-align:right !important;}"
+    "table.pwc th{font-weight:600;vertical-align:bottom;line-height:1.25;}"
+    "table.pwc .pwc-l{text-align:left !important;}"
+    "table.pwc th.pwc-span{text-align:center !important;font-size:13px;opacity:0.7;"
+    "border-bottom:1px solid rgba(128,128,128,0.5) !important;}"
+    "table.pwc td{font-variant-numeric:tabular-nums;}"
+    "table.pwc tr.pwc-sep td{border-top:2px solid rgba(128,128,128,0.45) !important;}"
+    "table.pwc .pwc-dim{opacity:0.45;}"
+    "table.pwc .pwc-dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;}"
+    "table.pwc .pwc-bar{display:flex;width:96px;height:10px;background:rgba(128,128,128,0.14);border-radius:2px;overflow:hidden;}"
+    "table.pwc .pwc-arrow{font-size:10px;margin-right:3px;vertical-align:1px;}"
+    "</style>"
+)
+COMPARE_BAR_PX = 96
+
+def compare_table_html(rows, fc_cutoff, p_cutoff):
+    """Summary table of the Compare page: one row per comparison (peptide counts and protein-level changes)."""
+    def count_cell(value, dim_zero=True):
+        cls = ' class="pwc-dim"' if (dim_zero and value == 0) else ""
+        return f"<td{cls}>{value:,}</td>"
+
+    def protein_cell(change, measured):
+        if change is None:
+            tip = "Not quantified for this protein" if measured else "Not measured in this comparison"
+            return f'<td class="pwc-dim" title="{tip}">–</td>'
+        fc, pval = change
+        passed = abs(fc) >= fc_cutoff and pval <= p_cutoff
+        fold = 2 ** abs(fc)
+        fold_label = f"{fold:.1f}-fold" if fold < 100 else f"{fold:.0f}-fold"
+        tip = html.escape(f"log₂ = {fc:+.2f}, FDR = {fdr_text(pval)}")
+        arrow = "▲" if fc > 0 else "▼"
+        if passed:
+            color = ABUND_UP if fc > 0 else ABUND_DOWN
+            return (f'<td title="{tip}"><span class="pwc-arrow" style="color:{color};">{arrow}</span>'
+                    f'<strong>{fold_label}</strong></td>')
+        return f'<td class="pwc-dim" title="{tip}"><span class="pwc-arrow">{arrow}</span>{fold_label}</td>'
+
+    max_changed = max((r["n_changed"] for r in rows), default=0)
+    body = []
+    for i, r in enumerate(rows):
+        sep = ' class="pwc-sep"' if i and r["group"] != rows[i - 1]["group"] else ""
+        name = html.escape(r["condition"])
+        if r["condition"] == INTERACTION_CONDITION:
+            name += ' <span class="pwc-dim">(interaction)</span>'
+        if r["n_quant"] == 0:
+            peptide_cells = '<td class="pwc-dim">0</td>' + '<td class="pwc-dim">–</td>' * 3 + "<td></td>"
+        else:
+            less_px = more_px = 0
+            if max_changed:
+                less_px = max(int(round(COMPARE_BAR_PX * r["n_less"] / max_changed)), 3 if r["n_less"] else 0)
+                more_px = max(int(round(COMPARE_BAR_PX * r["n_more"] / max_changed)), 3 if r["n_more"] else 0)
+            bar = (f'<div class="pwc-bar" title="{r["n_less"]} less and {r["n_more"]} more PK-accessible">'
+                   f'<div style="width:{less_px}px;background:{PK_LESS_COLOR};"></div>'
+                   f'<div style="width:{more_px}px;background:{PK_MORE_COLOR};"></div></div>')
+            peptide_cells = (f'<td>{r["n_quant"]:,}</td>'
+                             + (f'<td><strong>{r["n_changed"]:,}</strong></td>' if r["n_changed"] else '<td class="pwc-dim">0</td>')
+                             + count_cell(r["n_less"]) + count_cell(r["n_more"]) + f"<td>{bar}</td>")
+        protein_cells = "".join(protein_cell(r[key], r["measured"][key]) for key in ("soluble", "pellet", "total"))
+        body.append(f'<tr{sep}><td class="pwc-l">{name}</td>{peptide_cells}{protein_cells}</tr>')
+
+    head = (
+        '<tr><th class="pwc-l" rowspan="2">Comparison</th>'
+        '<th class="pwc-span" colspan="5">Peptides (PK accessibility)</th>'
+        '<th class="pwc-span" colspan="3">Protein level</th></tr>'
+        '<tr><th>Quantified</th><th>Changed</th>'
+        f'<th><span class="pwc-dot" style="background:{PK_LESS_COLOR};"></span>Less<br>accessible</th>'
+        f'<th><span class="pwc-dot" style="background:{PK_MORE_COLOR};"></span>More<br>accessible</th>'
+        '<th></th><th>Soluble</th><th>Pellet</th><th>Total</th></tr>'
+    )
+    return (COMPARE_TABLE_CSS + '<div style="overflow-x:auto;margin:2px 0 8px 0;"><table class="pwc"><thead>'
+            + head + "</thead><tbody>" + "".join(body) + "</tbody></table></div>")
+
+def render_structure_pair(pdb_content, file_format, panels):
+    """The structure twice, side by side, each colored for one comparison. Rotating one rotates the other.
+
+    panels: two dicts with title, note and peptides (start, end, color, label); only changed peptides are passed.
+    """
+    pdb_json = json.dumps(pdb_content)
+    panels_json = json.dumps([
+        {"peptides": [{"start": int(p["start"]), "end": int(p["end"]), "color": p["color"], "label": p["label"]}
+                      for p in panel["peptides"]]}
+        for panel in panels
+    ])
+    cells = "".join(
+        f'<div class="cell"><div class="cap">{html.escape(panel["title"])} '
+        f'<span>· {html.escape(panel["note"])}</span></div><div id="mol-{k}" class="mol"></div></div>'
+        for k, panel in enumerate(panels)
+    )
+    return f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+        <script src="https://3Dmol.csb.pitt.edu/build/3Dmol-min.js"></script>
+        <style>
+            html, body {{
+                margin: 0; padding: 0; background: #FFFFFF;
+                font-family: Arial, Helvetica, sans-serif !important;
+            }}
+            .pair {{ display: flex; flex-direction: row; gap: 16px; width: 100%; }}
+            .cell {{ flex: 1 1 0; min-width: 0; }}
+            .cap {{
+                font-size: 14px; font-weight: 600; color: #31333F; padding: 2px 2px 6px 2px;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }}
+            .cap span {{ font-weight: 400; color: #6B6B6B; }}
+            .mol {{ width: 100%; height: 440px; border: 1px solid #eee; position: relative; box-sizing: border-box; }}
+            .tooltip {{
+                position: absolute; background: rgba(0, 0, 0, 0.7); color: white; padding: 5px; border-radius: 4px;
+                pointer-events: none; display: none; z-index: 100; font-size: 12px;
+                font-family: Arial, Helvetica, sans-serif;
+            }}
+            @media (max-width: 620px) {{
+                .pair {{ flex-direction: column; gap: 6px; }}
+                .mol {{ height: 205px; }}
+            }}
+        </style>
+    </head>
+    <body>
+    <div class="pair">{cells}</div>
+    <div id="tooltip" class="tooltip"></div>
+    <script>
+        const pdbData = {pdb_json};
+        const fileFormat = "{file_format}";
+        const panels = {panels_json};
+        const tooltip = document.getElementById('tooltip');
+
+        function splitRange(start, end) {{
+            let arr = [];
+            for (let i = start; i <= end; i++) arr.push(i);
+            return arr;
+        }}
+
+        const viewers = panels.map((panel, k) => {{
+            const viewer = $3Dmol.createViewer("mol-" + k, {{ defaultcolors: $3Dmol.rasmolElementColors }});
+            viewer.addModel(pdbData, fileFormat);
+            viewer.setStyle({{}}, {{cartoon: {{color: 'white', opacity: 0.6}}}});
+            panel.peptides.forEach(p => {{
+                viewer.addStyle({{resi: splitRange(p.start, p.end)}}, {{cartoon: {{color: p.color, opacity: 1.0}}}});
+            }});
+            viewer.zoomTo();
+            viewer.render();
+
+            // Hover: residue number and the changed peptides of this comparison that cover it
+            viewer.setHoverable({{}}, true, function(atom, v, event, container) {{
+                if (!atom) return;
+                const here = panel.peptides.filter(p => atom.resi >= p.start && atom.resi <= p.end);
+                let text = 'Residue: ' + atom.resi;
+                here.slice(0, 4).forEach(p => {{ text += '<br>' + p.label; }});
+                tooltip.innerHTML = text;
+                tooltip.style.display = 'block';
+                tooltip.style.left = (event.x + 10) + 'px';
+                tooltip.style.top = (event.y + 10) + 'px';
+            }}, function() {{
+                tooltip.style.display = 'none';
+            }});
+            return viewer;
+        }});
+
+        // The same view in both: rotating or zooming one structure moves the other
+        if (viewers.length === 2 && typeof viewers[0].linkViewer === 'function') {{
+            viewers[0].linkViewer(viewers[1]);
+            viewers[1].linkViewer(viewers[0]);
+        }}
+    </script>
+    </body>
+    </html>
+    """
 
 @st.cache_data(show_spinner=True)
 def download_structure(uniprot):
@@ -1191,11 +1582,114 @@ def tutorial_image(name):
     st.image(path, width=width)
 
 # ============================================================
+# Shared parts of the Search and Compare pages
+# ============================================================
+def sidebar_inputs(page):
+    """Sidebar of the Search and Compare pages.
+
+    Returns the query, the selected comparison (Search page only, otherwise None), the two cutoffs and the
+    color mode. The protein and the settings stay the same when the user moves between the two pages.
+    """
+    with st.sidebar:
+        st.header("Search Parameters")
+
+        # Session State Logic - Default to UNC-54
+        keep_choice("search_term", "UNC-54")
+
+        # 1. Search Box
+        query = st.text_input("Search gene or UniProt ID:", key="search_term")
+        st.write("")
+
+        # 2. Comparison (the Compare page shows several, chosen on the page itself)
+        selected_condition = None
+        if page == "Search":
+            keep_choice("condition_select", conditions[0], valid=conditions)
+            selected_condition = st.selectbox("Stress condition:", conditions, key="condition_select")
+        else:
+            st.caption("This page shows all stress conditions. Choose which ones at the top of the page.")
+
+        # 3. Rest of controls
+        with st.expander("Filter Settings", expanded=True):
+            fc_cutoff = st.number_input(r"Fold-change cutoff (|Log$_2$|):", value=1.0, min_value=0.0, step=0.1)
+            p_cutoff = st.number_input("AdjPval cutoff:", value=0.05, min_value=0.0, max_value=1.0, step=0.01)
+
+        with st.expander("Visualization Settings"):
+            color_mode = st.selectbox("Peptide color mode:", [COLOR_MODE_DIRECTION, COLOR_MODE_HEATMAP, COLOR_MODE_TYPE])
+
+    remember_choice("search_term", query)
+    if selected_condition is not None:
+        remember_choice("condition_select", selected_condition)
+    return query, selected_condition, fc_cutoff, p_cutoff, color_mode
+
+def find_protein(query):
+    """The protein a query names: an exact gene or UniProt match, otherwise the first protein that contains the query.
+
+    Returns (row of the peptide table or None, all rows whose gene or UniProt ID contains the query).
+    """
+    query_clean = query.strip()
+    exact_hits = df[
+        (df["uniprot_id"].str.upper() == query_clean.upper())
+        | (df["gene"] == query_clean.upper())
+    ]
+    partial_hits = df[
+        df["uniprot_id"].str.contains(query_clean, case=False, na=False, regex=False)
+        | df["gene"].str.contains(query_clean, case=False, na=False, regex=False)
+    ]
+    hits = exact_hits if not exact_hits.empty else partial_hits
+    return (None if hits.empty else hits.iloc[0]), partial_hits
+
+def show_protein_header(query, protein, partial_hits):
+    """Title with the protein name and its UniProt link, and notes on other proteins that match the query."""
+    uniprot = protein["uniprot_id"]
+    gene = protein["gene"]
+    desc = protein["desc"] if "desc" in protein else ""
+
+    if desc:
+        st.markdown(f"### Protein: **{gene}** ({desc}) ([{uniprot}](https://www.uniprot.org/uniprot/{uniprot}))")
+    else:
+        st.markdown(f"### Protein: **{gene}** ([{uniprot}](https://www.uniprot.org/uniprot/{uniprot}))")
+
+    # Other proteins that contain the query
+    query_clean = query.strip()
+    other_genes = [g for g in partial_hits["gene"].drop_duplicates().tolist() if g != gene]
+    if other_genes:
+        shown = ", ".join(other_genes[:12])
+        more = f" and {len(other_genes) - 12} more" if len(other_genes) > 12 else ""
+        st.caption(f"Other proteins matching '{query_clean}': {shown}{more}. Type the full name to see one of them.")
+    other_entries = [u for u in df.loc[df["gene"] == gene, "uniprot_id"].drop_duplicates().tolist() if u != uniprot]
+    if other_entries:
+        st.caption(f"{gene} has other UniProt entries in the data: {', '.join(other_entries[:8])}. Search by UniProt ID to see them.")
+
+def open_on_search(condition):
+    """Button of the Compare page: show one comparison of the same protein on the Search page."""
+    if condition in conditions:
+        st.session_state["condition_select"] = condition
+        remember_choice("condition_select", condition)
+    st.session_state["nav_page"] = "Search"
+
+def open_compare(gene):
+    """Button of the tutorial: show a protein on the Compare page, with every comparison."""
+    st.session_state["search_term"] = gene
+    st.session_state["compare_conditions"] = list(conditions)
+    st.session_state["nav_page"] = "Compare"
+
+def toggle_compare_conflicts():
+    """Button under the map of the Compare page: add or hide the peptides with conflicting directions."""
+    st.session_state["cmp_show_conflicts"] = not st.session_state.get("cmp_show_conflicts", False)
+
+def toggle_compare_ns():
+    """Button under the map of the Compare page: add or hide the peptides that do not pass the cutoffs."""
+    st.session_state["cmp_show_ns"] = not st.session_state.get("cmp_show_ns", False)
+
+COMPARE_GROUP_LABELS = {"aging": "WT aging", "q35aging": "Q35 aging", "polyq": "polyQ",
+                        "myosin15": "myosin-ts", "myosin25": "myosin-ts"}
+
+# ============================================================
 # NAVIGATION CONTROLLER
 # ============================================================
 page = st.radio(
     "Main Navigation", 
-    ["Search", "About", "Guides", "Tutorial"], 
+    ["Search", "Compare", "About", "Guides", "Tutorial"], 
     horizontal=True,
     label_visibility="collapsed",
     key="nav_page"
@@ -1401,14 +1895,28 @@ elif page == "Guides":
     * The text beside the chart states whether solubility and total abundance change at your filter settings.
     """)
 
+    st.markdown("---")
+
+    st.markdown("### 7. Compare Page")
+    st.markdown("""
+    The **Compare** tab shows one protein in all comparisons at once. It uses the protein and the filter settings of the sidebar, so you can move between **Search** and **Compare** without typing the protein again.
+
+    * **Comparisons to show:** Remove or add comparisons in the box at the top of the page.
+    * **Summary table:** One row per comparison with the number of quantified and changed peptides, split into less and more PK-accessible, and the change of the protein in the soluble fraction, the pellet fraction and total abundance. A bold value with a colored arrow passes your filter settings.
+    * **Peptide map across comparisons:** One row per comparison on a shared residue axis above the domain bar, with the same log₂ scale in every row. Bars at the same position in several rows mark a region that changes in several comparisons. The two buttons at the lower right add the conflicting and the non-significant peptides, as on the Search page.
+    * **Peptides across comparisons:** States how many peptides change in more than one comparison and whether any of them change in opposite directions. The table lists the log₂ change of each of these peptides in every comparison.
+    * **Structures side by side:** Two comparisons of your choice on the AlphaFold model. Rotating or zooming one structure moves the other.
+    * **Open on the Search page:** Choose a comparison under the summary table to see it in detail on the Search page.
+    """)
+
 elif page == "Tutorial":
     # The numbers in this text and the screenshots in tutorial/ come from the same data (Table S1, 12-13-26 build)
     # at the default filter settings. Refresh both together when the data or the page layout changes.
     st.title("Tutorial")
     st.markdown("""
-    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page. It uses the aging comparison
-    *wt day9/wt day1* (wild-type animals at day 9 vs day 1 of adulthood) with the default filter settings and takes
-    about five minutes. Each step says what to do and what to read from the page.
+    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page and ends on the Compare page.
+    It uses the aging comparison *wt day9/wt day1* (wild-type animals at day 9 vs day 1 of adulthood) with the default
+    filter settings and takes about five minutes. Each step says what to do and what to read from the page.
     """)
     st.button("Open this example on the Search page", key="tutorial_open_1",
               on_click=open_example, args=(TUTORIAL_GENE, TUTORIAL_CONDITION))
@@ -1503,38 +2011,45 @@ elif page == "Tutorial":
     tutorial_image("7_conflicts.png")
 
     st.markdown("---")
+    st.markdown("### 8. See all comparisons at once")
+    st.markdown("""
+    The **Compare** tab shows the same protein in every comparison on one page, so you do not have to switch the
+    stress condition one by one. The green box and the table give the counts.
+    HSP90 changes in **9 of 11** comparisons, and the most peptides change in *Q35 day9/wt day1* (10 of 118).
+    The table also lists the change of HSP90 in the soluble fraction, the pellet fraction and total abundance for
+    each comparison.
+    """)
+    st.button("Open HSP90 on the Compare page", key="tutorial_open_3", on_click=open_compare, args=(TUTORIAL_GENE,))
+    tutorial_image("8a_compare_summary.png")
+    st.markdown("""
+    The peptide map below the table has one row per comparison on the same residue axis. Bars at the same position
+    in several rows mark a region that changes in several comparisons. For HSP90, residues 76–88 in the N-terminal
+    domain are less PK-accessible in both aging comparisons and in Q35 animals at day 6 and day 9. The three polyQ
+    comparisons at day 1 share a different change, at residues 573–582 in the C-terminal domain.
+    """)
+    tutorial_image("8b_compare_map.png")
+    st.markdown("""
+    Further down the page:
+
+    * **Peptides changed in at least one comparison** opens a table with the log₂ change of each peptide in every comparison.
+    * **Structures Side by Side** shows two comparisons on the structure. Rotating one structure rotates the other.
+    """)
+
+    st.markdown("---")
     st.markdown("### What this told us about HSP90")
     st.markdown("""
     * At day 9, five peptides of HSP90 are less PK-accessible. They lie in the N-terminal ATP-binding domain and in the C-terminal domain.
     * Its solubility and total abundance do not change at the default cutoffs.
     * In aged Q35 animals more peptides change, and one region gives conflicting readings.
+    * Across all comparisons, HSP90 changes in 9 of 11. The aging comparisons share a change in the N-terminal domain, and the polyQ comparisons share one in the C-terminal domain.
 
     The same steps work for any protein. The **Guides** tab describes each part of the page in detail, and the
     **About** tab describes the datasets and how to read a change in PK accessibility.
     """)
 
 elif page == "Search":
-    # --- Sidebar for inputs (ONLY Visible here) ---
-    with st.sidebar:
-        st.header("Search Parameters")
-        
-        # Session State Logic - Default to UNC-54
-        if 'search_term' not in st.session_state:
-            st.session_state.search_term = "UNC-54"
-
-        # 1. Search Box
-        query = st.text_input("Search gene or UniProt ID:", key="search_term")
-        st.write("") 
-
-        # 3. Rest of controls
-        selected_condition = st.selectbox("Stress condition:", conditions, key="condition_select")
-        
-        with st.expander("Filter Settings", expanded=True):
-            fc_cutoff = st.number_input(r"Fold-change cutoff (|Log$_2$|):", value=1.0, min_value=0.0, step=0.1)
-            p_cutoff = st.number_input("AdjPval cutoff:", value=0.05, min_value=0.0, max_value=1.0, step=0.01)
-
-        with st.expander("Visualization Settings"):
-            color_mode = st.selectbox("Peptide color mode:", [COLOR_MODE_DIRECTION, COLOR_MODE_HEATMAP, COLOR_MODE_TYPE])
+    # --- Sidebar for inputs (shared with the Compare page) ---
+    query, selected_condition, fc_cutoff, p_cutoff, color_mode = sidebar_inputs(page)
 
     # --- Main Content ---
     if not query:
@@ -1542,42 +2057,16 @@ elif page == "Search":
         st.info("Type a C. elegans gene name or UniProt ID in the **sidebar** to explore a protein.")
     else:
         # Search Logic (an exact gene or UniProt match is shown first)
-        query_clean = query.strip()
-        exact_hits = df[
-            (df["uniprot_id"].str.upper() == query_clean.upper())
-            | (df["gene"] == query_clean.upper())
-        ]
-        partial_hits = df[
-            df["uniprot_id"].str.contains(query_clean, case=False, na=False, regex=False)
-            | df["gene"].str.contains(query_clean, case=False, na=False, regex=False)
-        ]
-        hits = exact_hits if not exact_hits.empty else partial_hits
+        protein, partial_hits = find_protein(query)
 
-        if hits.empty:
+        if protein is None:
             st.error(f"No protein found for '{query}'.")
         else:
-            protein = hits.iloc[0]
             uniprot = protein["uniprot_id"]
             gene = protein["gene"]
 
-            # Retrieve Description safely
-            desc = protein["desc"] if "desc" in protein else ""
-
             # --- Header Display ---
-            if desc:
-                st.markdown(f"### Protein: **{gene}** ({desc}) ([{uniprot}](https://www.uniprot.org/uniprot/{uniprot}))")
-            else:
-                st.markdown(f"### Protein: **{gene}** ([{uniprot}](https://www.uniprot.org/uniprot/{uniprot}))")
-
-            # Other proteins that contain the query
-            other_genes = [g for g in partial_hits["gene"].drop_duplicates().tolist() if g != gene]
-            if other_genes:
-                shown = ", ".join(other_genes[:12])
-                more = f" and {len(other_genes) - 12} more" if len(other_genes) > 12 else ""
-                st.caption(f"Other proteins matching '{query_clean}': {shown}{more}. Type the full name to see one of them.")
-            other_entries = [u for u in df.loc[df["gene"] == gene, "uniprot_id"].drop_duplicates().tolist() if u != uniprot]
-            if other_entries:
-                st.caption(f"{gene} has other UniProt entries in the data: {', '.join(other_entries[:8])}. Search by UniProt ID to see them.")
+            show_protein_header(query, protein, partial_hits)
 
             st.markdown("#### Protein Conformational Changes")
 
@@ -1692,53 +2181,7 @@ elif page == "Search":
                 st.markdown(DIRECTION_HELP)
 
             # --- Prepare Data for Visualization ---
-            viz_data = []
-            full_color = "#E1341E"
-            half_color = "#1ECBE1"
-            grey_color = PK_NS_COLOR  # non-significant peptides
-
-            if not peps.empty:
-                # Normalization for heatmap (Calculated on significant range usually, or global)
-                fc_vals = peps[avg_col].astype(float)
-                maxfc = float(fc_vals.abs().max())
-                if maxfc == 0: maxfc = 1.0
-                
-                # blue (more PK-accessible, negative) - light grey - purple (less PK-accessible, positive)
-                cmap = mcolors.LinearSegmentedColormap.from_list(
-                    "pk_accessibility", [PK_MORE_COLOR, PK_GRADIENT_MID, PK_LESS_COLOR])
-                norm = mcolors.TwoSlopeNorm(vmin=-maxfc, vcenter=0, vmax=maxfc)
-
-                for _, row in peps.iterrows():
-                    start, end = row["Start position"], row["End position"]
-                    if pd.isna(start) or pd.isna(end): continue
-                    
-                    fc = float(row[avg_col])
-                    pval = float(row[pval_col])
-                    seq = row["Peptide sequence"]
-                    is_sig = row["is_sig"]
-
-                    # Determine Color
-                    if not is_sig:
-                        color = grey_color
-                    else:
-                        if color_mode == COLOR_MODE_TYPE:
-                            color = full_color if row["Peptide type"] == "full" else half_color
-                        elif color_mode == COLOR_MODE_HEATMAP:
-                            color = mcolors.to_hex(cmap(norm(fc)))
-                        else:
-                            color = PK_LESS_COLOR if fc > 0 else PK_MORE_COLOR
-                    
-                    viz_data.append({
-                        "start": start, 
-                        "end": end, 
-                        "color": color, 
-                        "log2fc": fc,
-                        "neg_log_p": -np.log10(pval + 1e-300),
-                        "sequence": seq,
-                        "is_significant": bool(is_sig)
-                    })
-            
-            viz_df = pd.DataFrame(viz_data)
+            viz_df, cmap, norm = build_viz_df(peps, avg_col, pval_col, color_mode)
 
             # --- Download Structure ---
             st.markdown("---")
@@ -2011,6 +2454,453 @@ elif page == "Search":
 
             else:
                 st.write("No abundance data available.")
+
+elif page == "Compare":
+    # One protein in every comparison: counts, peptide maps on one residue axis, shared peptides and two structures.
+    query, _no_condition, fc_cutoff, p_cutoff, color_mode = sidebar_inputs(page)
+
+    if not query:
+        st.markdown("<h2 style='text-align: center; color: #19CFE2;'>Compare Stress Conditions</h2>", unsafe_allow_html=True)
+        st.info("Type a C. elegans gene name or UniProt ID in the **sidebar** to compare the stress conditions for one protein.")
+    else:
+        protein, partial_hits = find_protein(query)
+
+        if protein is None:
+            st.error(f"No protein found for '{query}'.")
+        else:
+            uniprot = protein["uniprot_id"]
+            gene = protein["gene"]
+            show_protein_header(query, protein, partial_hits)
+
+            st.markdown("#### Comparison Across Stress Conditions")
+            st.markdown(
+                f"This page shows {gene} in all comparisons at once: how many peptides change in each, where they lie "
+                "on the sequence, and whether the same regions change under different kinds of stress. "
+                "The **Search** tab shows one comparison in detail."
+            )
+
+            keep_choice("compare_conditions", list(conditions), valid=conditions)
+            chosen = st.multiselect("Comparisons to show:", conditions, key="compare_conditions")
+            remember_choice("compare_conditions", list(chosen))
+            shown = [c for c in conditions if c in chosen]
+            n_shown = len(shown)
+            comparisons_word = "comparison" if n_shown == 1 else "comparisons"
+
+            fold_cutoff_text = f"{2 ** fc_cutoff:.3g}-fold"
+            cutoff_text = f"at least {fold_cutoff_text}, FDR ≤ {p_cutoff:g}"
+            prot_all = df[df["uniprot_id"] == uniprot]
+            prot_abun = abun_df[abun_df["uniprot_id"] == uniprot]
+
+            if not shown:
+                st.info("Choose at least one comparison in the box above.")
+            else:
+                # --- Peptides of the protein in each comparison (same rules as on the Search page) ---
+                per = {}
+                for cond in shown:
+                    avg_col = f"AvgLog₂({cond}).conformation"
+                    pval_col = f"AdjPval({cond}).conformation"
+                    peps = prot_all[prot_all[avg_col].notna() & prot_all[pval_col].notna()].copy()
+                    peps["is_sig"] = (peps[avg_col].abs() >= fc_cutoff) & (peps[pval_col] <= p_cutoff)
+                    per[cond] = {
+                        "avg_col": avg_col, "pval_col": pval_col, "peps": peps,
+                        "group": COMPARE_GROUP_LABELS.get(condition_group(cond), cond),
+                        "n_quant": len(peps),
+                        "n_changed": int(peps["is_sig"].sum()),
+                        "n_less": int((peps["is_sig"] & (peps[avg_col] > 0)).sum()),
+                        "n_more": int((peps["is_sig"] & (peps[avg_col] < 0)).sum()),
+                    }
+                # one color scale for all comparisons (used by the fold-change heatmap)
+                maxfc = max((float(per[c]["peps"][per[c]["avg_col"]].abs().max()) for c in shown if per[c]["n_quant"]),
+                            default=1.0)
+                for cond in shown:
+                    info = per[cond]
+                    info["viz"], _cmap, _norm = build_viz_df(info["peps"], info["avg_col"], info["pval_col"],
+                                                             color_mode, maxfc=maxfc)
+
+                with_data = [c for c in shown if per[c]["n_quant"] > 0]
+                with_change = [c for c in shown if per[c]["n_changed"] > 0]
+
+                # --- Result in one line ---
+                if not with_data:
+                    st.info(f"No peptide of {gene} was quantified in the {comparisons_word} shown.")
+                elif not with_change:
+                    st.info(f"No peptide of {gene} passes the cutoffs ({cutoff_text}) in the {n_shown} {comparisons_word} "
+                            "shown. Adjust filters to see changes.")
+                else:
+                    top = max(with_change, key=lambda c: per[c]["n_changed"])
+                    st.success(
+                        f"PK accessibility of {gene} changes in **{len(with_change)} of {n_shown}** {comparisons_word} shown "
+                        f"({cutoff_text}). The most peptides change in *{top}*: "
+                        f"**{per[top]['n_changed']} of {per[top]['n_quant']}** quantified peptides."
+                    )
+
+                groups_shown = []
+                for cond in shown:
+                    if per[cond]["group"] not in groups_shown:
+                        groups_shown.append(per[cond]["group"])
+                if with_data and 1 < len(groups_shown) < n_shown:      # more than one experiment, and one with several comparisons
+                    parts = []
+                    for label in groups_shown:
+                        members = [c for c in shown if per[c]["group"] == label]
+                        hit = sum(1 for c in members if per[c]["n_changed"] > 0)
+                        parts.append(f"{label}, {hit} of {len(members)}")
+                    st.markdown("**By experiment** (comparisons with changed peptides): " + "; ".join(parts) + ".")
+
+                # --- Summary table: peptide counts and protein-level changes ---
+                table_rows = []
+                for cond in shown:
+                    info = per[cond]
+                    table_rows.append({
+                        "condition": cond, "group": info["group"],
+                        "n_quant": info["n_quant"], "n_changed": info["n_changed"],
+                        "n_less": info["n_less"], "n_more": info["n_more"],
+                        "soluble": abundance_change(prot_abun, cond, "soluble"),
+                        "pellet": abundance_change(prot_abun, cond, "pellet"),
+                        "total": abundance_change(prot_abun, cond, "total"),
+                        "measured": {s: f"AvgLog₂({cond}).{s}" in abun_df.columns for s in ("soluble", "pellet", "total")},
+                    })
+                st.markdown(compare_table_html(table_rows, fc_cutoff, p_cutoff), unsafe_allow_html=True)
+                table_caption = (
+                    f"Peptides: the quantified peptides of {gene} and those that pass the filter settings in the sidebar "
+                    f"({cutoff_text}). The small bar shows the less and more PK-accessible peptides of each comparison on one scale. "
+                    f"Protein level: change of {gene} in the soluble fraction, in the pellet fraction and in total abundance. "
+                    "A bold value with a colored arrow passes the same cutoffs (red for an increase, blue for a decrease); "
+                    "– means not measured. Soluble and pellet values are corrected for the change in total abundance. "
+                    "Hover over a value to see its log₂ change and FDR."
+                )
+                if INTERACTION_CONDITION in shown:
+                    table_caption += (f" *{INTERACTION_CONDITION}* is the genotype × age interaction: its peptides change with age "
+                                      "differently in Q35 animals than in WT animals. It has no protein-level data.")
+                st.caption(table_caption)
+
+                pick_col, button_col = columns_bottom([1.6, 2.4])
+                with pick_col:
+                    detail_condition = st.selectbox("See one comparison in detail:", shown)
+                with button_col:
+                    st.button("Open on the Search page", key="cmp_open_search", on_click=open_on_search,
+                              args=(detail_condition,))
+
+                # --- Peptide maps of the comparisons on one residue axis ---
+                with_bars = [c for c in shown if not per[c]["viz"].empty]
+                if with_bars:
+                    st.markdown("---")
+                    st.markdown("#### Peptide Map Across Comparisons")
+
+                    domains, protein_length, domain_source, domains_available = get_protein_domains(uniprot)
+                    map_length = int(max(
+                        protein_length or 0,
+                        max(float(per[c]["viz"]["end"].max()) for c in with_bars),
+                        max((d["end"] for d in domains), default=0),
+                    ))
+                    n_domain_rows = assign_domain_rows(domains)
+
+                    # As on the Search page: peptides with conflicting directions and peptides that do not pass
+                    # the cutoffs are left out unless their button has added them
+                    n_cmp_conflict = n_cmp_ns = 0
+                    for cond in with_bars:
+                        viz = per[cond]["viz"]
+                        per[cond]["conflict"] = conflicting_direction_mask(viz["start"], viz["end"], viz["log2fc"], viz["is_significant"])
+                        n_cmp_conflict += int(per[cond]["conflict"].sum())
+                        n_cmp_ns += int((~viz["is_significant"]).sum())
+                    show_conflicts = n_cmp_conflict > 0 and bool(st.session_state.get("cmp_show_conflicts", False))
+                    show_ns = n_cmp_ns > 0 and bool(st.session_state.get("cmp_show_ns", False))
+
+                    tracks = []
+                    n_colored = 0
+                    site_rows = []
+                    for cond in shown:
+                        info = per[cond]
+                        if cond in with_bars:
+                            bars = info["viz"].assign(conflict=info["conflict"])
+                            if not show_conflicts:
+                                bars = bars[~bars["conflict"]]
+                            if not show_ns:
+                                bars = bars[bars["is_significant"]]
+                            n_colored += int(bars["is_significant"].sum())
+                            at_site = mutation_site_mask(
+                                gene, cond, bars.rename(columns={"start": "Start position", "end": "End position"}))
+                            if at_site.any():
+                                site_rows.append(cond)
+                        else:
+                            bars = pd.DataFrame(columns=["start", "end", "log2fc", "is_significant", "color", "conflict"])
+                        note = ("not quantified" if info["n_quant"] == 0
+                                else f"{info['n_changed']} of {info['n_quant']} changed")
+                        tracks.append({"condition": cond, "group": info["group"], "note": note,
+                                       "n_quant": info["n_quant"], "peptides": bars})
+
+                    with plt.rc_context(MAP_FONT):
+                        fig_cmp = draw_compare_map(gene, tracks, domains, n_domain_rows, map_length, fc_cutoff)
+                        show_fig_wide(fig_cmp)
+                    plt.close(fig_cmp)
+
+                    if color_mode == COLOR_MODE_DIRECTION:
+                        key_items = [(PK_LESS_COLOR, "less PK-accessible"), (PK_MORE_COLOR, "more PK-accessible")]
+                        if show_ns:
+                            key_items.append((PK_NS_COLOR, "not significant"))
+                        show_color_key(key_items)
+                    elif color_mode == COLOR_MODE_HEATMAP:
+                        st.caption("Peptide colors: purple (positive) = less PK-accessible; blue (negative) = more PK-accessible; "
+                                   "a stronger color is a larger change, on one color scale for all comparisons; grey = not significant.")
+                    else:
+                        st.caption("Peptide colors: red = fully tryptic; cyan = semi-tryptic; grey = not significant. "
+                                   "A bar pointing up is less PK-accessible and a bar pointing down is more PK-accessible.")
+
+                    cmp_caption = (
+                        "Each row is one comparison and each bar is one peptide, drawn at its residues. A bar pointing up is less "
+                        "PK-accessible and a bar pointing down is more PK-accessible; the height is the log₂ change, on the same "
+                        "scale in every row. Colored bars pass the cutoffs (dashed lines). Bars at the same position in several "
+                        "rows are regions that change in several comparisons."
+                    )
+                    if show_ns:
+                        cmp_caption += " The grey bars are the peptides that do not pass the cutoffs."
+                    elif n_cmp_ns:
+                        cmp_caption += " Peptides that do not pass the cutoffs are not drawn; a button adds them in grey."
+                    if n_colored == 0:
+                        cmp_caption += " No changed peptide is drawn for this protein at these settings."
+                    if show_conflicts:
+                        cmp_caption += (
+                            f" The {n_cmp_conflict} pale, outlined {'bar is a changed peptide' if n_cmp_conflict == 1 else 'bars are changed peptides'} "
+                            "whose direction conflicts with an overlapping changed peptide in the same comparison, so the direction at "
+                            "those residues is ambiguous."
+                        )
+                    elif n_cmp_conflict:
+                        cmp_caption += (
+                            f" {n_cmp_conflict} changed {'peptide is' if n_cmp_conflict == 1 else 'peptides are'} not drawn (counted over "
+                            "all rows) because an overlapping changed peptide in the same comparison points the other way, so the "
+                            "direction at those residues is ambiguous; a button adds them."
+                        )
+                    if INTERACTION_CONDITION in with_bars:
+                        cmp_caption += (f" In the *{INTERACTION_CONDITION}* row a bar shows how the change with age differs between "
+                                        "Q35 and WT animals (up: less PK-accessible with age in Q35 than in WT).")
+                    if site_rows:
+                        cmp_caption += (" In the myosin-ts rows, the bars at the G387R mutation site (residues 387–388) report the "
+                                        "mutation itself, not a change in PK accessibility.")
+                    if domains:
+                        cmp_caption += f" Domains below the peptides: {domain_source}."
+                    elif domains_available:
+                        cmp_caption += " InterPro has no domain annotation for this protein."
+                    else:
+                        cmp_caption += " The domain annotation could not be loaded from InterPro just now, so the map is shown without domains."
+
+                    if n_cmp_conflict or n_cmp_ns:
+                        caption_col, button_col = st.columns([2.5, 1])
+                        with caption_col:
+                            st.caption(cmp_caption)
+                        with button_col:      # lower right of the map
+                            if n_cmp_conflict:
+                                st.button(
+                                    "Hide conflicting peptides" if show_conflicts else f"Add conflicting peptides ({n_cmp_conflict})",
+                                    key="cmp_conflict_button", on_click=toggle_compare_conflicts,
+                                    help="Changed peptides that overlap a changed peptide of the opposite direction in the same "
+                                         "comparison (sharing at least half of the shorter peptide).",
+                                    **stretch_kwargs(st.button),
+                                )
+                            if n_cmp_ns:
+                                st.button(
+                                    "Hide non-significant peptides" if show_ns else f"Add non-significant peptides ({n_cmp_ns})",
+                                    key="cmp_ns_button", on_click=toggle_compare_ns,
+                                    help="Quantified peptides that do not pass the filter settings in the sidebar, counted over all rows.",
+                                    **stretch_kwargs(st.button),
+                                )
+                    else:
+                        st.caption(cmp_caption)
+
+                    if domains:
+                        with st.expander(f"Changed peptides in each domain of {gene} ({len(domains)})"):
+                            domain_rows = []
+                            for dom in sorted(domains, key=lambda d: (d["start"], d["end"])):
+                                row = {"Domain": dom["name"], "Residues": f"{dom['start']}–{dom['end']}"}
+                                for cond in with_bars:
+                                    viz = per[cond]["viz"]
+                                    overlaps = (viz["start"] <= dom["end"]) & (viz["end"] >= dom["start"])
+                                    row[cond] = int((overlaps & viz["is_significant"]).sum())
+                                domain_rows.append(row)
+                            st.dataframe(pd.DataFrame(domain_rows), hide_index=True)
+                            notes = ["Number of changed peptides that overlap each domain by at least one residue, in each comparison "
+                                     "(peptides with conflicting directions included)."]
+                            if len(with_bars) < n_shown:
+                                notes.append("Comparisons without a quantified peptide of this protein are left out.")
+                            st.caption(" ".join(notes))
+
+                # --- The same peptides across the comparisons ---
+                if with_data:
+                    st.markdown("---")
+                    st.markdown("#### Peptides Across Comparisons")
+
+                    quantified = pd.DataFrame({c: prot_all[per[c]["avg_col"]].notna() & prot_all[per[c]["pval_col"]].notna()
+                                               for c in shown})
+                    values = pd.DataFrame({c: prot_all[per[c]["avg_col"]].astype(float).where(quantified[c]) for c in shown})
+                    changed = pd.DataFrame({c: quantified[c] & (values[c].abs() >= fc_cutoff)
+                                               & (prot_all[per[c]["pval_col"]] <= p_cutoff) for c in shown})
+                    at_site = pd.DataFrame({c: mutation_site_mask(gene, c, prot_all) for c in shown})
+                    read = changed & ~at_site                    # changes that report PK accessibility
+                    n_in = read.sum(axis=1)
+                    n_any = int((n_in >= 1).sum())
+                    n_multi = int((n_in >= 2).sum())
+
+                    def residue_text(idx):
+                        return f"{int(prot_all.loc[idx, 'Start position'])}–{int(prot_all.loc[idx, 'End position'])}"
+
+                    if n_any == 0:
+                        st.markdown(f"No peptide of {gene} passes the cutoffs in the {comparisons_word} shown.")
+                    elif n_shown == 1:
+                        st.markdown(f"**{n_any}** {'peptide' if n_any == 1 else 'peptides'} of {gene} "
+                                    f"{'passes' if n_any == 1 else 'pass'} the cutoffs in *{shown[0]}*. Choose more comparisons "
+                                    "above to see which peptides change in several of them.")
+                    else:
+                        st.markdown(
+                            f"**{n_any}** {'peptide' if n_any == 1 else 'peptides'} of {gene} "
+                            f"{'passes' if n_any == 1 else 'pass'} the cutoffs in at least one of the {n_shown} comparisons shown, "
+                            f"and **{n_multi}** in two or more."
+                        )
+                        if n_multi:
+                            strength = values.where(read).abs().mean(axis=1)
+                            ranked = (pd.DataFrame({"n": n_in, "strength": strength})[n_in >= 2]
+                                      .sort_values(["n", "strength"], ascending=False).head(3))
+                            top_text = "; ".join(f"residues {residue_text(i)} ({int(r['n'])} comparisons)" for i, r in ranked.iterrows())
+                            st.markdown(f"**Changed in the most comparisons:** {top_text}.")
+
+                            # Direction, among the comparisons of two states (the interaction is a difference between two changes)
+                            state_cols = [c for c in shown if c != INTERACTION_CONDITION]
+                            sign = np.sign(values[state_cols].where(read[state_cols]))
+                            n_state = read[state_cols].sum(axis=1)
+                            opposite = (sign > 0).any(axis=1) & (sign < 0).any(axis=1)
+                            n_opposite = int(opposite.sum())
+                            left_out = (f" *{INTERACTION_CONDITION}* is left out here, because it is a difference between two changes."
+                                        if INTERACTION_CONDITION in shown else "")
+                            if n_opposite:
+                                example = strength[opposite].sort_values(ascending=False).index[0]
+                                less_in = [c for c in state_cols if sign.loc[example, c] > 0]
+                                more_in = [c for c in state_cols if sign.loc[example, c] < 0]
+                                st.markdown(
+                                    f"**Direction:** {n_opposite} {'peptide changes' if n_opposite == 1 else 'peptides change'} in "
+                                    f"opposite directions in different comparisons, for example residues {residue_text(example)}: "
+                                    f"less PK-accessible in *{less_in[0]}* and more PK-accessible in *{more_in[0]}*.{left_out}"
+                                )
+                            elif int((n_state >= 2).sum()):
+                                st.markdown("**Direction:** every peptide that changes in more than one comparison changes in the "
+                                            f"same direction in each of them.{left_out}")
+
+                    in_table = changed.any(axis=1)
+                    if in_table.any():
+                        sub = prot_all[in_table].sort_values(["Start position", "End position"])
+                        with st.expander(f"Peptides changed in at least one comparison ({len(sub)})"):
+                            matrix = pd.DataFrame({
+                                "Residues": [f"{int(s)}–{int(e)}" for s, e in zip(sub["Start position"], sub["End position"])],
+                                "Peptide": sub["Peptide sequence"].astype(str).tolist(),
+                                "Type": ["fully tryptic" if str(t).lower().startswith("full") else "semi-tryptic" for t in sub["Peptide type"]],
+                                "Changed in": changed.loc[sub.index].sum(axis=1).astype(int).tolist(),
+                            })
+                            for cond in shown:      # text, so that a peptide that was not quantified leaves its cell empty
+                                matrix[cond] = ["" if pd.isna(v) else f"{v:+.2f}" for v in values.loc[sub.index, cond]]
+                            site_any = at_site.loc[sub.index].any(axis=1).tolist()
+                            if any(site_any):
+                                matrix["Note"] = ["G387R site (trypsin cleavage) in the myosin-ts comparisons" if flag else ""
+                                                  for flag in site_any]
+                            cell_passes = changed.loc[sub.index, shown].values
+                            cell_values = values.loc[sub.index, shown].values
+
+                            def cell_colors(block):
+                                css = pd.DataFrame("", index=block.index, columns=block.columns)
+                                for i in range(block.shape[0]):
+                                    for j in range(block.shape[1]):
+                                        if cell_passes[i, j]:
+                                            tint = "#DECCE4" if cell_values[i, j] > 0 else "#BFEBFB"
+                                            css.iat[i, j] = f"background-color: {tint}; color: #222222"
+                                        elif not np.isnan(cell_values[i, j]):
+                                            css.iat[i, j] = "color: #8C8C8C"
+                                return css
+
+                            try:
+                                st.dataframe(matrix.style.apply(cell_colors, axis=None, subset=shown), hide_index=True)
+                            except Exception:      # without the styling: plain numbers
+                                st.dataframe(matrix, hide_index=True)
+                            st.caption(
+                                "Log₂ change of each peptide in each comparison (positive = less PK-accessible, negative = more "
+                                "PK-accessible). A colored cell passes the cutoffs: purple for less and blue for more PK-accessible. "
+                                "Grey numbers do not pass them, and an empty cell means that the peptide was not quantified in that "
+                                "comparison. The dots flank the peptide: the residue before the first dot and after the last dot are "
+                                "its neighbors in the protein."
+                            )
+
+                # --- Two comparisons on the structure, side by side ---
+                if len(with_bars) >= 2 and with_change:
+                    st.markdown("---")
+                    st.markdown("#### Structures Side by Side")
+
+                    ranked_pair = sorted(sorted(with_bars, key=lambda c: -per[c]["n_changed"])[:2], key=with_bars.index)
+                    pair_owner = (uniprot, tuple(with_bars))
+                    if st.session_state.get("cmp_pair_for") != pair_owner:      # new protein or new set of comparisons
+                        st.session_state["cmp_pair_for"] = pair_owner
+                        for side_key, default in zip(("cmp_left", "cmp_right"), ranked_pair):
+                            st.session_state[side_key] = default
+                            remember_choice(side_key, default)
+                    keep_choice("cmp_left", ranked_pair[0], valid=with_bars)
+                    keep_choice("cmp_right", ranked_pair[1], valid=with_bars)
+                    left_col, right_col = st.columns(2)
+                    with left_col:
+                        left_condition = st.selectbox("Left structure:", with_bars, key="cmp_left")
+                    with right_col:
+                        right_condition = st.selectbox("Right structure:", with_bars, key="cmp_right")
+                    remember_choice("cmp_left", left_condition)
+                    remember_choice("cmp_right", right_condition)
+
+                    structure_text, model_url, file_format, error_msg = download_structure(uniprot)
+                    if structure_text is None:
+                        st.error("No AlphaFold model available.")
+                    else:
+                        panels = []
+                        for cond in (left_condition, right_condition):
+                            viz = per[cond]["viz"]
+                            sig_viz = viz[viz["is_significant"]]
+                            panels.append({
+                                "title": cond,
+                                "note": f"{per[cond]['n_changed']} of {per[cond]['n_quant']} peptides changed",
+                                "peptides": [
+                                    {"start": r["start"], "end": r["end"], "color": r["color"],
+                                     "label": f"{int(r['start'])}–{int(r['end'])}: {fold_text(r['log2fc'])} "
+                                              f"{'less' if r['log2fc'] > 0 else 'more'} accessible"}
+                                    for _, r in sig_viz.iterrows()
+                                ],
+                            })
+                        show_html(render_structure_pair(structure_text, file_format, panels), 480)
+
+                        if color_mode == COLOR_MODE_DIRECTION:
+                            show_color_key([(PK_LESS_COLOR, "less PK-accessible"), (PK_MORE_COLOR, "more PK-accessible")])
+                        elif color_mode == COLOR_MODE_HEATMAP:
+                            st.caption("Peptide colors: purple = less PK-accessible; blue = more PK-accessible; a stronger color is "
+                                       "a larger change, on one color scale for both structures.")
+                        else:
+                            st.caption("Peptide colors: red = fully tryptic; cyan = semi-tryptic. The direction of change is shown in the map above.")
+                        st.caption(
+                            "The AlphaFold model of the protein, colored with the changed peptides of two comparisons. Drag one "
+                            "structure to rotate both, scroll to zoom, and hover over a colored region to see the peptide. "
+                            "Choose the comparisons in the two boxes above the structures."
+                        )
+
+                # --- Explanations ---
+                with st.expander("About the comparisons shown"):
+                    for cond in shown:
+                        st.markdown(f"**{cond}.** {describe_condition(cond)}")
+
+                with st.expander("How to read this page"):
+                    replicate_notes = []
+                    for cond in conditions:
+                        label = COMPARE_GROUP_LABELS.get(condition_group(cond), cond)
+                        n_rep = replicate_count(cond)
+                        if n_rep and label not in [g for g, _n in replicate_notes]:
+                            replicate_notes.append((label, n_rep))
+                    replicate_text = ", ".join(f"{label} {n_rep}" for label, n_rep in replicate_notes)
+                    st.markdown(f"""
+- **Same cutoffs everywhere.** Every comparison is read with the filter settings in the sidebar, so the counts on this page are the counts the **Search** page shows for each comparison.
+- **A region that changes in several comparisons** is a recurrent site of change. When those comparisons come from different experiments (aging, polyQ, myosin-ts), the region responds to more than one kind of stress. A region that changes in one comparison only is specific to it at these cutoffs.
+- **No change is not proof of no difference.** The comparisons have different numbers of biological replicates ({replicate_text}), so the power to detect a change differs. A peptide that does not pass the cutoffs in one comparison may still move in the same direction there; add the non-significant peptides to the map, or open the peptide table, to check.
+- **Not every peptide is quantified in every comparison.** An empty row in the map or an empty cell in the table means not quantified, which is different from unchanged.
+- **Solubility and abundance** are measured for the whole protein. The pellet fraction was not analyzed for myosin-ts, and the genotype × age interaction has no protein-level data.
+""")
+
+                with st.expander("How to read a change in PK accessibility"):
+                    st.markdown(DIRECTION_HELP)
 
 # ============================================================
 # FOOTER / CONTACT INFO (Updated: Strict Left Alignment)
