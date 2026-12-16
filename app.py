@@ -459,6 +459,10 @@ def toggle_map_conflicts():
     """Button under the linear peptide map: add or hide the peptides with conflicting directions."""
     st.session_state["map_show_conflicts"] = not st.session_state.get("map_show_conflicts", False)
 
+def toggle_map_ns():
+    """Button under the linear peptide map: add or hide the peptides that do not pass the cutoffs."""
+    st.session_state["map_show_ns"] = not st.session_state.get("map_show_ns", False)
+
 def stretch_kwargs(widget):
     """Keyword that makes a widget fill its column (works with old and new Streamlit versions)."""
     try:
@@ -1163,20 +1167,45 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
     return html_code
 
 # ============================================================
+# Tutorial helpers
+# ============================================================
+TUTORIAL_DIR = "tutorial"                      # screenshots of the Search page, stored at twice their display size
+TUTORIAL_GENE = "DAF-21"
+TUTORIAL_CONDITION = "wt day9/wt day1"
+TUTORIAL_CONDITION_2 = "Q35 day9/wt day1"
+
+def open_example(gene, condition):
+    """Button of the tutorial: show a protein and comparison on the Search page."""
+    st.session_state["search_term"] = gene
+    if condition in conditions:
+        st.session_state["condition_select"] = condition
+    st.session_state["nav_page"] = "Search"
+
+def tutorial_image(name):
+    """Show one tutorial screenshot at its real size (it shrinks to fit a narrow window)."""
+    path = os.path.join(TUTORIAL_DIR, name)
+    if not os.path.exists(path):
+        return
+    with Image.open(path) as shot:
+        width = shot.width // 2
+    st.image(path, width=width)
+
+# ============================================================
 # NAVIGATION CONTROLLER
 # ============================================================
 page = st.radio(
     "Main Navigation", 
-    ["Search", "About", "Guides"], 
+    ["Search", "About", "Guides", "Tutorial"], 
     horizontal=True,
-    label_visibility="collapsed"
+    label_visibility="collapsed",
+    key="nav_page"
 )
 
 # ============================================================
 # DYNAMIC SIDEBAR VISIBILITY LOGIC
 # ============================================================
-# If the user is on 'About' or 'Guides', we inject CSS to completely hide the sidebar.
-if page in ["About", "Guides"]:
+# If the user is on 'About', 'Guides' or 'Tutorial', we inject CSS to completely hide the sidebar.
+if page in ["About", "Guides", "Tutorial"]:
     st.markdown("""
         <style>
         [data-testid="stSidebar"] {
@@ -1297,6 +1326,7 @@ if page == "About":
 
 elif page == "Guides":
     st.title("User Guide")
+    st.markdown("New to the site? The **Tutorial** tab walks through one protein step by step.")
 
     st.markdown("### 1. Navigation")
     st.info("Click the **Search** tab in the top navigation bar to begin your analysis.")
@@ -1353,9 +1383,10 @@ elif page == "Guides":
     st.markdown("""
     Below the dashboard, the same peptides are drawn along the protein sequence:
 
-    * **Peptide bars:** Each bar is one peptide at its residue positions. Bars pointing up are less PK-accessible and bars pointing down are more PK-accessible; the height is the log₂ change. Colored bars pass your filter settings (dashed lines) and grey bars do not.
+    * **Peptide bars:** Each bar is one peptide at its residue positions. Bars pointing up are less PK-accessible and bars pointing down are more PK-accessible; the height is the log₂ change. By default only the peptides that pass your filter settings (dashed lines) are drawn, in color.
+    * **Non-significant peptides:** The button **Add non-significant peptides** at the lower right of the map adds the peptides that do not pass your filter settings, as grey bars.
     * **Domain bar:** The protein domains are drawn below the peptides on the residue axis, so you can see which domains carry the changes. Domains come from InterPro (entries of type *domain*; structural superfamilies for proteins without one). HSP90 (DAF-21), RPN-1, RPN-13 and RAD-23 use the domain boundaries of the study's figures.
-    * **Conflicting peptides:** When two changed peptides cover the same residues but point in opposite directions (one less and one more PK-accessible, sharing at least half of the shorter peptide), the direction there is ambiguous and both are left out of the map by default. The button at the lower right of the map adds them as pale, outlined bars. They are always in the volcano plot and are marked in the table of changed peptides.
+    * **Conflicting peptides:** When two changed peptides cover the same residues but point in opposite directions (one less and one more PK-accessible, sharing at least half of the shorter peptide), the direction there is ambiguous and both are left out of the map by default. The button **Add conflicting peptides** at the lower right of the map adds them as pale, outlined bars. They are always in the volcano plot and are marked in the table of changed peptides.
     * **Domains table:** Lists every domain with its residues and the number of quantified and changed peptides that overlap it.
     """)
 
@@ -1368,6 +1399,118 @@ elif page == "Guides":
     * **Total:** The change in the overall protein level.
     * **Bars and points:** Each bar is the mean log₂ change and each point is one biological replicate. A bar is colored when the change passes your filter settings (red for an increase, blue for a decrease) and grey when it does not. The fold change and the FDR (adjusted P-value) are written beside each bar. A fraction that was not measured in a comparison is left out.
     * The text beside the chart states whether solubility and total abundance change at your filter settings.
+    """)
+
+elif page == "Tutorial":
+    # The numbers in this text and the screenshots in tutorial/ come from the same data (Table S1, 12-13-26 build)
+    # at the default filter settings. Refresh both together when the data or the page layout changes.
+    st.title("Tutorial")
+    st.markdown("""
+    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page. It uses the aging comparison
+    *wt day9/wt day1* (wild-type animals at day 9 vs day 1 of adulthood) with the default filter settings and takes
+    about five minutes. Each step says what to do and what to read from the page.
+    """)
+    st.button("Open this example on the Search page", key="tutorial_open_1",
+              on_click=open_example, args=(TUTORIAL_GENE, TUTORIAL_CONDITION))
+
+    st.markdown("---")
+    st.markdown("### 1. Find the protein")
+    st.markdown("""
+    On the **Search** page, type a gene symbol (`DAF-21`) or a UniProt ID (`Q18688`) in the sidebar and press Enter.
+    Then choose the comparison under **Stress condition**, here *wt day9/wt day1*. The title shows the protein name
+    with a link to its UniProt entry.
+    """)
+    tutorial_image("1_search.png")
+
+    st.markdown("---")
+    st.markdown("### 2. Read the summary")
+    st.markdown("""
+    The green box gives the result in one line: **5 of 118** quantified peptides of HSP90 change in PK accessibility
+    at day 9, and all 5 are **less** PK-accessible. Below the box:
+
+    * **What this means** puts the direction into words. A less PK-accessible (protected) region has become more compact or more stably folded, or it is covered by a binding partner.
+    * **Largest changes** names the residues with the strongest changes, here 664–687, 591–601 and 76–88.
+    * **In the whole proteome** gives the context. In this comparison 4,891 peptides in 1,754 proteins change, so HSP90 is one of about a third of the quantified proteins that change with age.
+    * **Changed peptides of DAF-21 (5)** opens a table with the position, sequence, fold change and FDR of each changed peptide.
+    """)
+    tutorial_image("2_summary.png")
+
+    st.markdown("---")
+    st.markdown("### 3. Find the changes on the structure")
+    st.markdown("""
+    The structure on the left is the AlphaFold model of the protein. Changed peptides are colored on it:
+    **purple** is less PK-accessible and **blue** is more PK-accessible. The volcano plot on the right shows every
+    quantified peptide. Changed peptides are colored and lie outside the dashed lines; grey dots do not pass the filter.
+
+    * Drag the structure to rotate it and scroll to zoom.
+    * Hover over a dot in the volcano plot to highlight that peptide in yellow on the structure.
+
+    For HSP90, all five changed peptides are purple and lie on the right side of the volcano plot.
+    """)
+    tutorial_image("3_structure.png")
+
+    st.markdown("---")
+    st.markdown("### 4. Read the linear peptide map")
+    st.markdown("""
+    The map draws the changed peptides along the sequence, above the domains of the protein. A bar pointing up is less
+    PK-accessible, a bar pointing down is more PK-accessible, and its height is the log₂ change. Only peptides that
+    pass the filter (dashed lines) are drawn. Click **Add non-significant peptides** at the lower right of the map to
+    add the others as grey bars.
+
+    For HSP90, two changed peptides (76–88 and 163–170) lie in the N-terminal ATP-binding domain (NTD) and three
+    (591–601, 664–687 and 688–699) in the C-terminal domain (CTD). None lies in the middle domain (MD).
+    **Domains of DAF-21** opens a table with these counts.
+    """)
+    tutorial_image("4_linear_map.png")
+
+    st.markdown("---")
+    st.markdown("### 5. Check solubility and abundance")
+    st.markdown("""
+    The chart at the bottom shows how the protein itself changes: its soluble fraction, its pellet fraction and its
+    total abundance, each with one point per replicate. A bar is colored only when the change passes the filter.
+
+    For HSP90 at day 9 all three bars are grey. The pellet fraction rises 1.5-fold, which is below the 2-fold cutoff,
+    so the text beside the chart reads "no change at these cutoffs" for both solubility and total abundance. HSP90
+    therefore changes in conformation without a change in solubility or abundance at these settings.
+    """)
+    tutorial_image("5_abundance.png")
+
+    st.markdown("---")
+    st.markdown("### 6. Adjust the filter and the colors")
+    st.markdown("""
+    **Filter Settings** in the sidebar decide which peptides count as changed everywhere on the page: in the summary,
+    on the structure, in the volcano plot and in the linear peptide map. Lower the fold-change cutoff to see weaker
+    changes, or lower the AdjPval cutoff to keep only the most significant ones.
+
+    **Visualization Settings** choose how changed peptides are colored: by the direction of the change (purple and
+    blue, the default), as a fold-change heatmap, or by peptide type.
+    """)
+    tutorial_image("6_settings.png")
+
+    st.markdown("---")
+    st.markdown("### 7. Compare another condition")
+    st.markdown("""
+    Change **Stress condition** to *Q35 day9/wt day1* to see HSP90 in aged polyQ animals. Now **10** peptides change:
+    8 are less and 2 are more PK-accessible.
+
+    Three of these peptides cover the same residues (664–687) but point in opposite directions, so the direction at
+    those residues is ambiguous. The map leaves such peptides out and says so in its caption. Click
+    **Add conflicting peptides (3)** at the lower right of the map to draw them as pale, outlined bars. They are also
+    marked in the table of changed peptides.
+    """)
+    st.button("Open this comparison on the Search page", key="tutorial_open_2",
+              on_click=open_example, args=(TUTORIAL_GENE, TUTORIAL_CONDITION_2))
+    tutorial_image("7_conflicts.png")
+
+    st.markdown("---")
+    st.markdown("### What this told us about HSP90")
+    st.markdown("""
+    * At day 9, five peptides of HSP90 are less PK-accessible. They lie in the N-terminal ATP-binding domain and in the C-terminal domain.
+    * Its solubility and total abundance do not change at the default cutoffs.
+    * In aged Q35 animals more peptides change, and one region gives conflicting readings.
+
+    The same steps work for any protein. The **Guides** tab describes each part of the page in detail, and the
+    **About** tab describes the datasets and how to read a change in PK accessibility.
     """)
 
 elif page == "Search":
@@ -1384,7 +1527,7 @@ elif page == "Search":
         st.write("") 
 
         # 3. Rest of controls
-        selected_condition = st.selectbox("Stress condition:", conditions)
+        selected_condition = st.selectbox("Stress condition:", conditions, key="condition_select")
         
         with st.expander("Filter Settings", expanded=True):
             fc_cutoff = st.number_input(r"Fold-change cutoff (|Log$_2$|):", value=1.0, min_value=0.0, step=0.1)
@@ -1653,9 +1796,14 @@ elif page == "Search":
                 map_conflict = conflicting_direction_mask(viz_df["start"], viz_df["end"], viz_df["log2fc"], viz_df["is_significant"])
                 n_map_conflict = int(map_conflict.sum())
                 show_conflicts = n_map_conflict > 0 and bool(st.session_state.get("map_show_conflicts", False))
+                # Peptides that do not pass the cutoffs are left out as well, unless their button has added them
+                n_map_ns = int((~viz_df["is_significant"]).sum())
+                show_ns = n_map_ns > 0 and bool(st.session_state.get("map_show_ns", False))
                 map_df = viz_df.assign(conflict=map_conflict)
                 if not show_conflicts:
-                    map_df = map_df[~map_conflict]
+                    map_df = map_df[~map_df["conflict"]]
+                if not show_ns:
+                    map_df = map_df[map_df["is_significant"]]
 
                 with plt.rc_context(MAP_FONT):
                     fig_map = draw_linear_map(gene, selected_condition, map_df, domains, n_domain_rows, map_length,
@@ -1665,8 +1813,16 @@ elif page == "Search":
 
                 map_caption = (
                     "Each bar is one peptide, drawn at its residues; the height is the log₂ change. Colored bars pass "
-                    "the cutoffs (dashed lines) and have the same colors as on the structure; grey bars do not."
+                    "the cutoffs (dashed lines) and have the same colors as on the structure."
                 )
+                if show_ns:
+                    map_caption += (f" The {n_map_ns} grey {'bar is a peptide that does' if n_map_ns == 1 else 'bars are peptides that do'} "
+                                    "not pass the cutoffs.")
+                elif n_map_ns:
+                    map_caption += (f" The {n_map_ns} {'peptide that does' if n_map_ns == 1 else 'peptides that do'} not pass the cutoffs "
+                                    f"{'is' if n_map_ns == 1 else 'are'} not drawn; a button adds them in grey.")
+                if int(map_df["is_significant"].sum()) == 0:
+                    map_caption += " No changed peptide is drawn for this protein at these settings."
                 if show_conflicts:
                     map_caption += (
                         f" The {n_map_conflict} pale, outlined {'bar is a changed peptide' if n_map_conflict == 1 else 'bars are changed peptides'} "
@@ -1677,7 +1833,7 @@ elif page == "Search":
                     map_caption += (
                         f" {n_map_conflict} changed {'peptide is' if n_map_conflict == 1 else 'peptides are'} not drawn because "
                         "an overlapping changed peptide points the other way, so the direction at those residues is ambiguous; "
-                        "the button adds them."
+                        "a button adds them."
                     )
                 site_bars = map_df[mutation_site_mask(
                     gene, selected_condition,
@@ -1694,18 +1850,26 @@ elif page == "Search":
                     map_caption += " InterPro has no domain annotation for this protein."
                 else:
                     map_caption += " The domain annotation could not be loaded from InterPro just now, so the map is shown without domains."
-                if n_map_conflict:
-                    caption_col, button_col = st.columns([3.4, 1])
+                if n_map_conflict or n_map_ns:
+                    caption_col, button_col = st.columns([2.5, 1])
                     with caption_col:
                         st.caption(map_caption)
                     with button_col:      # lower right of the map
-                        st.button(
-                            "Hide conflicting peptides" if show_conflicts else f"Add conflicting peptides ({n_map_conflict})",
-                            key="map_conflict_button", on_click=toggle_map_conflicts,
-                            help="Changed peptides that overlap a changed peptide of the opposite direction "
-                                 "(sharing at least half of the shorter peptide).",
-                            **stretch_kwargs(st.button),
-                        )
+                        if n_map_conflict:
+                            st.button(
+                                "Hide conflicting peptides" if show_conflicts else f"Add conflicting peptides ({n_map_conflict})",
+                                key="map_conflict_button", on_click=toggle_map_conflicts,
+                                help="Changed peptides that overlap a changed peptide of the opposite direction "
+                                     "(sharing at least half of the shorter peptide).",
+                                **stretch_kwargs(st.button),
+                            )
+                        if n_map_ns:
+                            st.button(
+                                "Hide non-significant peptides" if show_ns else f"Add non-significant peptides ({n_map_ns})",
+                                key="map_ns_button", on_click=toggle_map_ns,
+                                help="Quantified peptides that do not pass the filter settings in the sidebar.",
+                                **stretch_kwargs(st.button),
+                            )
                 else:
                     st.caption(map_caption)
 

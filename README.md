@@ -21,6 +21,8 @@ It integrates:
 
   Linear peptide map: peptides drawn along the sequence over the protein domains (InterPro)
 
+  Tutorial page: a step-by-step walk-through of the Search page with HSP90 (DAF-21) as the example
+
 This tool was developed to explore large-scale proteome conformation datasets across aging, polyQ proteotoxicity (Q24, Q35, Q40), aging of Q35 animals, and the temperature-sensitive myosin mutant (myosin-ts).
 
 Data
