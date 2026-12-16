@@ -15,7 +15,7 @@ It integrates:
   
   Dynamic peptide highlighting
   
-  Fold-change heatmap coloring or peptide-type coloring
+  Peptide coloring by direction of change (purple = less PK-accessible, blue = more PK-accessible, as in the figures of the study), as a fold-change heatmap, or by peptide type
 
   Result summaries: how many peptides of a protein change in PK accessibility, in which direction, and what that means
 

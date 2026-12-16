@@ -9,6 +9,8 @@ except Exception:  # removed in newer Streamlit versions; st.iframe is used inst
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
+import base64
+import html
 import io
 import json
 import os
@@ -421,6 +423,29 @@ DOMAIN_COLOR = "#b8b8b8"
 LINKER_COLOR = "#6b6b6b"
 BACKBONE_COLOR = "#e6e6e6"
 MAX_DOMAIN_ROWS = 4
+
+# PK-accessibility colors, as in Figure 2 of the manuscript (structures and site tracks)
+PK_LESS_COLOR = "#7B3294"      # purple: decreased PK accessibility (protected)
+PK_MORE_COLOR = "#00AEEF"      # blue: increased PK accessibility (exposed)
+PK_NS_COLOR = "#B3B3B3"        # grey: not significant
+PK_GRADIENT_MID = "#E6E6E6"    # middle of the fold-change heatmap
+COLOR_MODE_DIRECTION = "PK accessibility (purple/blue)"
+COLOR_MODE_HEATMAP = "Fold-change heatmap"
+COLOR_MODE_TYPE = "Peptide type (red/cyan)"
+
+def show_color_key(items):
+    """One line of color swatches with labels, in the style of a caption."""
+    swatches = "".join(
+        f'<span style="white-space:nowrap;margin-right:18px;">'
+        f'<span style="display:inline-block;width:11px;height:11px;border-radius:2px;background:{color};'
+        f'margin-right:6px;vertical-align:-1px;"></span>{label}</span>'
+        for color, label in items
+    )
+    st.markdown(
+        f'<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:rgba(49,51,63,0.6);margin:2px 0 12px 0;">'
+        f'<span style="margin-right:10px;">Peptide colors:</span>{swatches}</div>',
+        unsafe_allow_html=True,
+    )
 # The map keeps its own font list, so it looks the same on a server without Arial and on every rerun.
 MAP_FONT = {"font.family": "sans-serif", "font.sans-serif": ["Arial", "Helvetica", "DejaVu Sans"],
             "axes.unicode_minus": False}
@@ -1241,7 +1266,7 @@ elif page == "Guides":
     3.  **Filter Settings:**
         * **Fold-change cutoff:** Set the threshold for magnitude of change (default: 1.0, a 2-fold change).
         * **AdjPval cutoff:** Set the threshold for statistical significance (default: 0.05).
-    4.  **Visualization:** Toggle between "Heatmap" (intensity) or "Peptide type" coloring modes.
+    4.  **Visualization:** Choose how significant peptides are colored: by the direction of the change (purple = less PK-accessible, blue = more PK-accessible, as in the figures of the study), as a fold-change heatmap (the same two colors, stronger for a larger change), or by peptide type.
     """)
 
     st.markdown("---")
@@ -1268,7 +1293,7 @@ elif page == "Guides":
     * **The Volcano Plot (Right):**
         * **Dots:** Represent individual peptides.
         * **Grey dots:** Non-significant peptides (below your filter settings).
-        * **Colored dots:** Significant peptides. In the heatmap mode, red marks less PK-accessible and blue marks more PK-accessible peptides.
+        * **Colored dots:** Significant peptides. Purple marks less PK-accessible and blue marks more PK-accessible peptides, as in the figures of the study. The same colors are used on the structure and in the linear peptide map.
         * **X axis:** Less PK-accessible peptides are on the right and more PK-accessible peptides are on the left.
 
     **How to Interact:**
@@ -1319,7 +1344,7 @@ elif page == "Search":
             p_cutoff = st.number_input("AdjPval cutoff:", value=0.05, min_value=0.0, max_value=1.0, step=0.01)
 
         with st.expander("Visualization Settings"):
-            color_mode = st.selectbox("Peptide color mode:", ["Fold-change heatmap", "Peptide type (red/cyan)"])
+            color_mode = st.selectbox("Peptide color mode:", [COLOR_MODE_DIRECTION, COLOR_MODE_HEATMAP, COLOR_MODE_TYPE])
 
     # --- Main Content ---
     if not query:
@@ -1474,7 +1499,7 @@ elif page == "Search":
             viz_data = []
             full_color = "#E1341E"
             half_color = "#1ECBE1"
-            grey_color = "#D3D3D3" # Light grey for non-sig
+            grey_color = PK_NS_COLOR  # non-significant peptides
 
             if not peps.empty:
                 # Normalization for heatmap (Calculated on significant range usually, or global)
@@ -1482,7 +1507,9 @@ elif page == "Search":
                 maxfc = float(fc_vals.abs().max())
                 if maxfc == 0: maxfc = 1.0
                 
-                cmap = plt.get_cmap("coolwarm")
+                # blue (more PK-accessible, negative) - light grey - purple (less PK-accessible, positive)
+                cmap = mcolors.LinearSegmentedColormap.from_list(
+                    "pk_accessibility", [PK_MORE_COLOR, PK_GRADIENT_MID, PK_LESS_COLOR])
                 norm = mcolors.TwoSlopeNorm(vmin=-maxfc, vcenter=0, vmax=maxfc)
 
                 for _, row in peps.iterrows():
@@ -1498,10 +1525,12 @@ elif page == "Search":
                     if not is_sig:
                         color = grey_color
                     else:
-                        if color_mode == "Peptide type (red/cyan)":
+                        if color_mode == COLOR_MODE_TYPE:
                             color = full_color if row["Peptide type"] == "full" else half_color
-                        else:
+                        elif color_mode == COLOR_MODE_HEATMAP:
                             color = mcolors.to_hex(cmap(norm(fc)))
+                        else:
+                            color = PK_LESS_COLOR if fc > 0 else PK_MORE_COLOR
                     
                     viz_data.append({
                         "start": start, 
@@ -1531,8 +1560,10 @@ elif page == "Search":
                 )
                 show_html(html_view, 650)
                 
-                # Legend for Colors (Only show if Heatmap is active and there are sig peptides)
-                if color_mode == "Fold-change heatmap" and sig_count > 0:
+                # Legend for the peptide colors (only when there are significant peptides)
+                if color_mode == COLOR_MODE_DIRECTION and sig_count > 0:
+                    show_color_key([(PK_LESS_COLOR, pos_label), (PK_MORE_COLOR, neg_label), (PK_NS_COLOR, "not significant")])
+                elif color_mode == COLOR_MODE_HEATMAP and sig_count > 0:
                     c_left, c_rest = st.columns([1, 2])
 
                     with c_left:
@@ -1544,8 +1575,9 @@ elif page == "Search":
                               label.set_fontname('Arial')
                           show_fig(fig_cb)
                           plt.close(fig_cb)
-                    st.caption(f"Peptide colors: red (positive) = {pos_label}; blue (negative) = {neg_label}; grey = not significant.")
-                elif color_mode == "Peptide type (red/cyan)" and sig_count > 0:
+                    st.caption(f"Peptide colors: purple (positive) = {pos_label}; blue (negative) = {neg_label}; "
+                               "a stronger color is a larger change; grey = not significant.")
+                elif color_mode == COLOR_MODE_TYPE and sig_count > 0:
                     st.caption("Peptide colors: red = fully tryptic; cyan = semi-tryptic; grey = not significant. The direction of change is shown on the volcano plot.")
 
                 st.info("💡 **Interactive:** Hover over a dot on the volcano plot to see it on the structure. Grey dots are non-significant.")
@@ -1678,32 +1710,42 @@ elif page == "Search":
                                                      ("Total", "total", fc_tot, p_tot)]
                         if fc is not None
                     ]
-                    ab_col1, ab_col2 = st.columns(2)
+                    # The chart keeps its own size; the reading sits beside it, or below it in a narrow window.
+                    if strip_rows:
+                        with plt.rc_context(MAP_FONT):
+                            fig_ab = draw_abundance_strip(strip_rows, selected_condition, fc_cutoff, p_cutoff)
+                            strip_png = io.BytesIO()
+                            fig_ab.savefig(strip_png, format="png", dpi=ABUND_DPI)
+                        strip_width = int(round(fig_ab.get_figwidth() * ABUND_PX_PER_IN))
+                        plt.close(fig_ab)
+                        strip_alt = html.escape(f"Chart of the log2 change of {gene} in the soluble fraction, the pellet fraction "
+                                                f"and total abundance ({selected_condition})")
+                        strip_html = (f'<img src="data:image/png;base64,{base64.b64encode(strip_png.getvalue()).decode("ascii")}" '
+                                      f'alt="{strip_alt}" style="flex:0 0 auto;width:{strip_width}px;max-width:100%;height:auto;">')
+                    else:
+                        strip_html = ('<div style="flex:0 0 auto;">No solubility or total abundance data for this protein '
+                                      'in this comparison.</div>')
 
-                    with ab_col1:
-                        if strip_rows:
-                            with plt.rc_context(MAP_FONT):
-                                fig_ab = draw_abundance_strip(strip_rows, selected_condition, fc_cutoff, p_cutoff)
-                                strip_png = io.BytesIO()
-                                fig_ab.savefig(strip_png, format="png", dpi=ABUND_DPI)
-                            strip_width = int(round(fig_ab.get_figwidth() * ABUND_PX_PER_IN))
-                            plt.close(fig_ab)
-                            st.image(strip_png.getvalue(), width=strip_width)
-                        else:
-                            st.write("No solubility or total abundance data for this protein in this comparison.")
-
-                    with ab_col2:
-                        if fc_int is not None:
-                            st.markdown(f"**Solubility of {gene}:** {change_text(fc_int, p_int, 'more soluble', 'more insoluble')}. "
+                    readings = []
+                    if fc_int is not None:
+                        readings.append(f"**Solubility of {gene}:** {change_text(fc_int, p_int, 'more soluble', 'more insoluble')}. "
                                         "This value integrates the two fractions as in the study: the pellet change is used when it is "
                                         "significant, otherwise the soluble change. A positive value means more soluble.")
-                        elif fc_sol is not None and not fraction_measured("pellet"):
-                            st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
+                    elif fc_sol is not None and not fraction_measured("pellet"):
+                        readings.append(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
                                         "The pellet fraction was not analyzed in this comparison.")
-                        elif fc_sol is not None or fc_pel is not None:
-                            st.markdown(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
+                    elif fc_sol is not None or fc_pel is not None:
+                        readings.append(f"**Soluble fraction of {gene}:** {change_text(fc_sol, p_sol, 'increased', 'decreased')}. "
                                         f"**Pellet fraction:** {change_text(fc_pel, p_pel, 'increased', 'decreased')}.")
-                        st.markdown(f"**Total abundance of {gene}:** {change_text(fc_tot, p_tot, 'increased', 'decreased')}.")
+                    readings.append(f"**Total abundance of {gene}:** {change_text(fc_tot, p_tot, 'increased', 'decreased')}.")
+                    readings_html = "".join(
+                        "<p>" + re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html.escape(text)) + "</p>" for text in readings
+                    )
+                    st.markdown(
+                        '<div style="display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 36px;margin-bottom:6px;">'
+                        f'{strip_html}<div style="flex:1 1 320px;min-width:260px;">{readings_html}</div></div>',
+                        unsafe_allow_html=True,
+                    )
 
                     cutoff_text = f"at least {fold_cutoff_text}, FDR ≤ {p_cutoff:g}"
                     st.caption("Each bar is the mean log₂ change and each point is one biological replicate. A bar is colored when the "
