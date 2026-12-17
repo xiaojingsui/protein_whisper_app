@@ -1789,7 +1789,9 @@ COMPLEX_VIEWER_HTML = """
                 if (mode === "cartoon") viewer.setStyle({ chain: c.id }, { cartoon: { color: c.color } });
                 else viewer.setStyle({ chain: c.id, atom: "CA" }, { sphere: { color: c.color, radius: 2.7 } });
             } else if (showRna) {
-                viewer.setStyle({ chain: c.id }, { sphere: { color: c.color, radius: mode === "cartoon" ? 1.9 : 2.5 } });
+                // RNA: a thin backbone tube through the phosphates in the cartoon, a bead per nucleotide in the bead view
+                if (mode === "cartoon") viewer.setStyle({ chain: c.id }, { cartoon: { color: c.color, style: "trace", thickness: 0.9 } });
+                else viewer.setStyle({ chain: c.id }, { sphere: { color: c.color, radius: 2.5 } });
             }
         });
         Object.keys(PAINT).forEach(id => {
@@ -1933,10 +1935,12 @@ def residue_ranges(residues):
             runs.append([number, number])
     return [(first, last) for first, last in runs]
 
-def figure_scene(pdb_id, chains, paint, style, tooltip_rows, n_residues):
+def figure_scene(pdb_id, chains, paint, style, tooltip_tables, n_residues):
     """Scene of one model for the Mol* viewer (MolViewSpec tree).
 
     chains: [{id, kind, color, legend}]; paint: {chain: [[color, [residue numbers]], ...]};
+    tooltip_tables: lists of hover rows; every table adds a line to the hover text (within a table the first row
+    that matches a residue is shown, so a table must not hold two rows for one residue);
     style: "beads" draws all atoms (ribosome), anything else the transparent surface with the ribbon inside.
     """
     def chain_list(ids):
@@ -1982,8 +1986,10 @@ def figure_scene(pdb_id, chains, paint, style, tooltip_rows, n_residues):
             # dashed links between the pieces of a chain)
             parts.append({"kind": "component", "params": {"selector": all_patches}, "children": [
                 {"kind": "representation", "params": dict(surface), "children": patch_colors}]})
-    if tooltip_rows:
-        table = base64.b64encode(json.dumps(tooltip_rows, separators=(",", ":")).encode("utf-8")).decode("ascii")
+    for rows in tooltip_tables:
+        if not rows:
+            continue
+        table = base64.b64encode(json.dumps(rows, separators=(",", ":")).encode("utf-8")).decode("ascii")
         parts.append({"kind": "tooltip_from_uri", "params": {
             "uri": "data:application/json;base64," + table, "format": "json", "schema": "all_atomic", "field_name": "tooltip"}})
     return {"metadata": {"version": "1.4", "timestamp": "2026-12-17T00:00:00Z"}, "root": {"kind": "root", "children": [
@@ -2027,6 +2033,8 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
       volumeStreamingDisabled: true, viewportBackgroundColor: "white" });
   const plugin = viewer.plugin;
   if (!plugin.canvas3d) { fail("This browser cannot draw 3D graphics (WebGL). Choose the Ribbons view above."); return; }
+  // No axes in the corner; transparent parts stay pickable, so that hovering names the subunit under the pointer.
+  plugin.canvas3d.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });
   try {
     await viewer.loadMvsData(JSON.stringify(SCENE), "mvsj", { replaceExisting: true });
   } catch (error) {
@@ -2034,8 +2042,7 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
     return;
   }
   const canvas = plugin.canvas3d;
-  // No axes in the corner; transparent parts stay pickable, so that hovering names the subunit under the pointer.
-  canvas.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });
+  canvas.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });   // again: a scene can reset them
   function figureView(durationMs) {
     const sphere = canvas.boundingSphereVisible && canvas.boundingSphereVisible.radius > 1 ? canvas.boundingSphereVisible : canvas.boundingSphere;
     if (!sphere || !(sphere.radius > 1)) return false;
@@ -3557,7 +3564,8 @@ elif page == "PN Machinery":
         # --- Color of every residue of the structure that a changed peptide covers ---
         res_code, res_value, res_semi = {}, {}, {}       # chain -> {residue of the structure: direction, largest change, type}
         chain_info = {}        # chain -> name, C. elegans numbering and changed peptides for the hover text
-        tooltip_rows = []      # the same for the view "As in Figure 2": a text per chain and per changed peptide
+        tooltip_chains = []    # the same for the view "As in Figure 2": a text per chain ...
+        tooltip_peptides = {}  # ... and, per residue of a chain, the changed peptides that cover it
         for chain in cx_chains:
             if chain["kind"] != "protein":
                 continue
@@ -3567,7 +3575,7 @@ elif page == "PN Machinery":
             if chain["copy"]:
                 title += f" ({chain['copy']} ribosome)"
             chain_info[chain["id"]] = {"t": f"{title} · chain {chain['id']}", "w": []}
-            tooltip_rows.append({"auth_asym_id": chain["id"], "tooltip": title})
+            tooltip_chains.append({"auth_asym_id": chain["id"], "tooltip": title})
         for acc, sub in subunits.items():
             peps = sub["peps"]
             length = int(max(peps["End position"].max() if len(peps) else 0,
@@ -3602,15 +3610,12 @@ elif page == "PN Machinery":
                 info = chain_info.get(chain_id)
                 if info is not None:                             # hover text: numbering and changed peptides of each subunit
                     info["w"].append([sub["gene"], seg, hover_peptides])
+                texts = tooltip_peptides.setdefault(chain_id, {})
                 for pep_start, pep_end, pep_text in hover_peptides:
-                    on_chain = []                                # residues of the structure that this peptide covers
-                    for auth_start, worm_start, n in seg:
+                    for auth_start, worm_start, n in seg:        # residues of the structure that this peptide covers
                         lo, hi = max(pep_start, worm_start), min(pep_end, worm_start + n - 1)
-                        if lo <= hi:
-                            on_chain.extend(range(auth_start + lo - worm_start, auth_start + hi - worm_start + 1))
-                    for first, last in residue_ranges(on_chain):
-                        tooltip_rows.append({"auth_asym_id": chain_id, "beg_auth_seq_id": first, "end_auth_seq_id": last,
-                                             "tooltip": f"{sub['gene']} {pep_text}"})
+                        for auth in range(auth_start + lo - worm_start, auth_start + hi - worm_start + 1):
+                            texts.setdefault(auth, []).append(f"{sub['gene']} {pep_text}")
             sub["n_on_model"] = int(sum(present[s:e + 1].any() for s, e in zip(starts, ends)))
         paint_js = {}          # chain -> [[color, [residue numbers]], ...]
         n_both_residues = 0
@@ -3676,11 +3681,23 @@ elif page == "PN Machinery":
                 {"id": c["id"], "kind": c["kind"], "legend": c["legend"], "color": FIGURE_COLORS.get(c["legend"], c["color"])}
                 for c in cx_chains
             ]
-            scene = figure_scene(entry["pdb"], figure_chains, paint_js, entry.get("style", "cartoon"), tooltip_rows, n_residues)
+            # one hover row per run of residues with the same changed peptides (a residue can lie in several)
+            tooltip_patches = []
+            for chain_id, texts in tooltip_peptides.items():
+                by_text = {}
+                for auth, lines in texts.items():
+                    by_text.setdefault(" · ".join(dict.fromkeys(lines)), []).append(auth)
+                for text, residues in by_text.items():
+                    for first, last in residue_ranges(residues):
+                        tooltip_patches.append({"auth_asym_id": chain_id, "beg_auth_seq_id": first, "end_auth_seq_id": last,
+                                                "tooltip": "Changed: " + text})
+            scene = figure_scene(entry["pdb"], figure_chains, paint_js, entry.get("style", "cartoon"),
+                                 [tooltip_chains, tooltip_patches], n_residues)
             show_html(render_figure_viewer(scene, entry.get("view_chimerax"), view_note, FIGURE_FIT.get(cx_group, 0.9), height=620), 640)
         else:
+            # every machine opens as ribbons here (the ribosome too); the button in the viewer switches to beads
             show_html(render_complex_viewer(
-                structure_text.replace("</", "<\\/"), chain_info, paint_js, entry.get("style", "cartoon"), entry.get("view_chimerax"),
+                structure_text.replace("</", "<\\/"), chain_info, paint_js, "cartoon", entry.get("view_chimerax"),
                 height=620, mark=mark_radius, note=view_note, zoom=1.3 if cx_group == "Ribosome" else 1.0,
             ), 640)
 
