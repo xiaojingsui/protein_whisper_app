@@ -10,6 +10,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import base64
+import gzip
 import html
 import io
 import json
@@ -172,8 +173,8 @@ st.markdown("""
         fill: #1F4B4D !important;
     }
 
-    /* --- 8. NAVBAR IN NARROW WINDOWS: the five tabs move beside the logo instead of over it --- */
-    @media (max-width: 1120px) {
+    /* --- 8. NAVBAR IN NARROW WINDOWS: the six tabs move beside the logo instead of over it --- */
+    @media (max-width: 1270px) {
         div[role="radiogroup"] {
             justify-content: flex-end !important;
             padding-right: 12px !important;
@@ -184,13 +185,42 @@ st.markdown("""
             padding: 8px 9px;
         }
     }
-    @media (max-width: 760px) {
+    @media (max-width: 880px) {
         .logo-text {
             display: none;
         }
         div[role="radiogroup"] {
             justify-content: center !important;
             padding-right: 0 !important;
+        }
+    }
+    @media (max-width: 700px) {
+        div[role="radiogroup"] {
+            gap: 0 !important;
+            flex-wrap: nowrap !important;
+        }
+        div[role="radiogroup"] label {
+            padding-left: 0 !important;
+            padding-right: 0 !important;
+            min-width: 0 !important;
+        }
+        div[role="radiogroup"] p {
+            font-size: 14px !important;
+            padding: 8px 6px;
+            white-space: nowrap;
+        }
+    }
+    @media (max-width: 560px) {
+        div[role="radiogroup"] label > div > div:first-child:not([data-testid="stMarkdownContainer"]) {
+            display: none !important;
+        }
+        div[role="radiogroup"] p {
+            font-size: 12.5px !important;
+            padding: 8px 4px;
+        }
+        div[role="radiogroup"] label:has(input:checked) p {
+            color: #006064 !important;
+            background-color: #F0FBFC;
         }
     }
     </style>
@@ -1558,6 +1588,311 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
     return html_code
 
 # ============================================================
+# Protein complexes: the structural models of the study, colored with the data
+# ============================================================
+# The files in complexes/ are prepared from the PDB entries named in the manuscript: a backbone trace of
+# every chain with its secondary structure, what each chain is, and for every C. elegans subunit the map
+# from its residue numbers to the residues of the human structure (pairwise global alignment, BLOSUM62,
+# with the author numbering of each chain corrected to the UniProt numbering).
+COMPLEX_DIR = "complexes"
+COMPLEX_GROUPS = ["HSP90", "TRiC", "26S proteasome", "Ribosome"]
+PK_BOTH_COLOR = "#4D4D4D"      # residues covered by changed peptides of both directions
+COMPLEX_TINT_SOFTEN = 0.45     # chain tints are mixed with this share of white in the viewer and its legend
+
+def complex_signature():
+    """Size and modification time of the index of the complex files (the cached files are tied to it)."""
+    try:
+        info = os.stat(os.path.join(COMPLEX_DIR, "index.json"))
+        return (info.st_size, int(info.st_mtime))
+    except OSError:
+        return None
+
+@st.cache_data(show_spinner=False)
+def load_complex_index(signature):
+    try:
+        with open(os.path.join(COMPLEX_DIR, "index.json"), encoding="utf-8") as handle:
+            return json.load(handle)["complexes"]
+    except (OSError, ValueError, KeyError):
+        return []
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def load_complex(pdb_id, signature):
+    """One complex: the text that the viewer reads, and a light table of its chains for the counts."""
+    with gzip.open(os.path.join(COMPLEX_DIR, f"{pdb_id}.json.gz"), "rb") as handle:
+        text = handle.read().decode("utf-8")
+    chains = []
+    for chain in json.loads(text)["chains"]:
+        chains.append({
+            "id": chain["id"], "kind": chain["kind"], "human": chain.get("human", ""), "label": chain.get("label", ""),
+            "role": chain.get("role", ""), "module": chain.get("module", ""), "copy": chain.get("copy", ""),
+            "n": len(chain["resi"]), "worm": chain.get("worm", []),
+        })
+    return text, chains
+
+@st.cache_data(show_spinner=False)
+def load_orthologs(signature):
+    try:
+        with open(os.path.join(COMPLEX_DIR, "orthologs.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {"pairs": [], "alignments": {}}
+
+def residue_change(peps, avg_col, length):
+    """Per residue of one protein: direction (1 less, 2 more, 3 both), largest log2 change and its peptide type.
+
+    peps: quantified peptides of the protein in one comparison, with the column is_sig; only changed peptides count.
+    """
+    direction = np.zeros(length + 2, dtype=np.int8)
+    value = np.zeros(length + 2, dtype=float)
+    semi = np.zeros(length + 2, dtype=bool)
+    changed = peps[peps["is_sig"]]
+    for start, end, fc, ptype in zip(changed["Start position"], changed["End position"], changed[avg_col], changed["Peptide type"]):
+        if pd.isna(start) or pd.isna(end):
+            continue
+        a, b = max(int(start), 1), min(int(end), length)
+        if b < a:
+            continue
+        direction[a:b + 1] |= 1 if fc > 0 else 2
+        larger = np.abs(value[a:b + 1]) < abs(float(fc))
+        value[a:b + 1][larger] = float(fc)
+        semi[a:b + 1][larger] = str(ptype) != "full"
+    return direction, value, semi
+
+def alignment_text(pair, worm_name, human_name, width=60):
+    """Pairwise alignment of a C. elegans protein and its human orthologue as text, with residue numbers."""
+    worm_seq, human_seq = pair["worm_seq"], pair["human_seq"]
+    top, bottom = [], []
+    wi = hi = 1
+    for w0, h0, n in pair["seg"]:
+        only_worm, only_human = worm_seq[wi - 1:w0 - 1], human_seq[hi - 1:h0 - 1]
+        top.append(only_worm + "-" * len(only_human))
+        bottom.append("-" * len(only_worm) + only_human)
+        top.append(worm_seq[w0 - 1:w0 - 1 + n])
+        bottom.append(human_seq[h0 - 1:h0 - 1 + n])
+        wi, hi = w0 + n, h0 + n
+    only_worm, only_human = worm_seq[wi - 1:], human_seq[hi - 1:]
+    top.append(only_worm + "-" * len(only_human))
+    bottom.append("-" * len(only_worm) + only_human)
+    top, bottom = "".join(top), "".join(bottom)
+    pad = max(len(worm_name), len(human_name))
+    lines = []
+    wi = hi = 0
+    for i in range(0, len(top), width):
+        a, b = top[i:i + width], bottom[i:i + width]
+        match = "".join("|" if (x == y and x != "-") else " " for x, y in zip(a, b))
+        w_first = wi + 1 if a.replace("-", "") else wi
+        h_first = hi + 1 if b.replace("-", "") else hi
+        wi += len(a.replace("-", ""))
+        hi += len(b.replace("-", ""))
+        lines.append(f"{worm_name:<{pad}} {w_first:>5} {a} {wi}")
+        lines.append(f"{'':<{pad}} {'':>5} {match}")
+        lines.append(f"{human_name:<{pad}} {h_first:>5} {b} {hi}")
+        lines.append("")
+    return "\n".join(lines)
+
+def open_protein_on_search(accession):
+    """Button of the Complexes page: show one subunit on the Search page (the comparison stays the same)."""
+    st.session_state["search_term"] = accession
+    remember_choice("search_term", accession)
+    st.session_state["nav_page"] = "Search"
+
+COMPLEX_VIEWER_HTML = """
+<!DOCTYPE html>
+<html>
+<head>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+    <script src="https://3Dmol.csb.pitt.edu/build/3Dmol-min.js"></script>
+    <style>
+        html, body { margin: 0; padding: 0; background: #FFFFFF; font-family: Arial, Helvetica, sans-serif !important; }
+        #mol { width: 100%; height: __HEIGHT__px; border: 1px solid #eee; position: relative; box-sizing: border-box; }
+        #bar { position: absolute; top: 8px; left: 8px; z-index: 50; display: flex; gap: 6px; flex-wrap: wrap; }
+        #bar button {
+            font-family: Arial, Helvetica, sans-serif; font-size: 12px; color: #31333F; background: rgba(255, 255, 255, 0.92);
+            border: 1px solid #D0D0D0; border-radius: 6px; padding: 4px 9px; cursor: pointer;
+        }
+        #bar button:hover { border-color: #006064; color: #006064; }
+        #note { position: absolute; bottom: 8px; left: 10px; z-index: 50; font-size: 12px; color: #6B6B6B; pointer-events: none; }
+        .tooltip {
+            position: absolute; background: rgba(0, 0, 0, 0.75); color: white; padding: 5px 7px; border-radius: 4px;
+            pointer-events: none; display: none; z-index: 100; font-size: 12px; line-height: 1.35; max-width: 320px;
+            font-family: Arial, Helvetica, sans-serif;
+        }
+    </style>
+</head>
+<body>
+<div id="mol">
+    <div id="bar">
+        <button id="b-style" type="button"></button>
+        <button id="b-rna" type="button" style="display:none"></button>
+        <button id="b-reset" type="button">Reset view</button>
+    </div>
+    <div id="note"></div>
+</div>
+<div id="tooltip" class="tooltip"></div>
+<script>
+    const DATA = __STRUCTURE__;        // chains with their backbone trace
+    const INFO = __INFO__;             // per chain: name, C. elegans numbering and changed peptides
+    const PAINT = __PAINT__;           // per chain: [[color, [residue numbers]], ...]
+    const VIEW = __VIEW__;             // camera of the figure in the study, or null
+    let mode = "__STYLE__";            // "cartoon" or "beads"
+    let showRna = true;
+    const ZOOM = __ZOOM__;             // extra zoom of the opening view
+    const MARK = __MARK__;             // radius of the sphere that marks a changed residue on the cartoon (0: none)
+    const hasRna = DATA.chains.some(c => c.kind !== "protein");
+
+    // Chain tints are drawn pale so that the peptide colors stand out
+    function soften(hex, f) {
+        const n = parseInt(hex.slice(1), 16);
+        const mix = v => Math.round(v + (255 - v) * f);
+        const r = mix((n >> 16) & 255), g = mix((n >> 8) & 255), b = mix(n & 255);
+        return "#" + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+    }
+    DATA.chains.forEach(c => { if (c.kind === "protein") c.color = soften(c.color, __SOFTEN__); });
+
+    const viewer = $3Dmol.createViewer("mol", { backgroundColor: "white" });
+    const model = viewer.addModel();
+    const atoms = [];
+    const indexOf = {};                // chain id -> residue number -> index in the chain
+    let serial = 0;
+    DATA.chains.forEach(c => {
+        const idx = {};
+        for (let i = 0; i < c.resi.length; i++) {
+            idx[c.resi[i]] = i;
+            const base = { chain: c.id, resi: c.resi[i], hetflag: false, bonds: [], bondOrder: [], properties: {}, b: 0 };
+            if (c.kind === "protein") {
+                atoms.push(Object.assign({ elem: "C", atom: "CA", resn: "ALA", x: c.ca[3 * i] / 10, y: c.ca[3 * i + 1] / 10,
+                                           z: c.ca[3 * i + 2] / 10, ss: c.ss[i], serial: serial++ }, base));
+                if (c.o[3 * i] !== -99999) {
+                    atoms.push(Object.assign({ elem: "O", atom: "O", resn: "ALA", x: c.o[3 * i] / 10, y: c.o[3 * i + 1] / 10,
+                                               z: c.o[3 * i + 2] / 10, ss: c.ss[i], serial: serial++ }, base));
+                }
+            } else {
+                atoms.push(Object.assign({ elem: "P", atom: "P", resn: "A", x: c.ca[3 * i] / 10, y: c.ca[3 * i + 1] / 10,
+                                           z: c.ca[3 * i + 2] / 10, ss: "c", serial: serial++ }, base));
+            }
+        }
+        indexOf[c.id] = idx;
+    });
+    model.addAtoms(atoms);
+
+    function applyStyle() {
+        viewer.setStyle({}, {});
+        DATA.chains.forEach(c => {
+            if (c.kind === "protein") {
+                if (mode === "cartoon") viewer.setStyle({ chain: c.id }, { cartoon: { color: c.color } });
+                else viewer.setStyle({ chain: c.id, atom: "CA" }, { sphere: { color: c.color, radius: 2.7 } });
+            } else if (showRna) {
+                viewer.setStyle({ chain: c.id }, { sphere: { color: c.color, radius: mode === "cartoon" ? 1.9 : 2.5 } });
+            }
+        });
+        Object.keys(PAINT).forEach(id => {
+            PAINT[id].forEach(group => {
+                if (mode === "cartoon") {
+                    viewer.setStyle({ chain: id, resi: group[1] }, { cartoon: { color: group[0] } });
+                    if (MARK > 0) viewer.addStyle({ chain: id, resi: group[1], atom: "CA" }, { sphere: { color: group[0], radius: MARK } });
+                } else {
+                    viewer.setStyle({ chain: id, resi: group[1], atom: "CA" }, { sphere: { color: group[0], radius: 3.1 } });
+                }
+            });
+        });
+        document.getElementById("b-style").textContent = mode === "cartoon" ? "Show as beads" : "Show as cartoon";
+        const rnaButton = document.getElementById("b-rna");
+        rnaButton.style.display = hasRna ? "" : "none";
+        rnaButton.textContent = showRna ? "Hide RNA" : "Show RNA";
+        viewer.render();
+    }
+
+    // Orientation of the figure in the study (a ChimeraX camera matrix: columns are the camera axes)
+    function figureView() {
+        viewer.zoomTo();
+        viewer.zoom(0.93);                                    // a small margin around the complex
+        const box = document.getElementById("mol");
+        if (ZOOM > 1 && box.clientWidth > 1.35 * box.clientHeight) viewer.zoom(ZOOM);     // long complexes in a wide window
+        else if (box.clientWidth < 0.95 * box.clientHeight) viewer.zoom(Math.max(0.5, box.clientWidth / box.clientHeight));   // narrow window: keep the whole complex in view
+        if (VIEW) {
+            const m = [[VIEW[0], VIEW[4], VIEW[8]], [VIEW[1], VIEW[5], VIEW[9]], [VIEW[2], VIEW[6], VIEW[10]]];   // transpose
+            const tr = m[0][0] + m[1][1] + m[2][2];
+            let qw, qx, qy, qz;
+            if (tr > 0) {
+                const s = Math.sqrt(tr + 1.0) * 2; qw = 0.25 * s;
+                qx = (m[2][1] - m[1][2]) / s; qy = (m[0][2] - m[2][0]) / s; qz = (m[1][0] - m[0][1]) / s;
+            } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+                const s = Math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2; qw = (m[2][1] - m[1][2]) / s;
+                qx = 0.25 * s; qy = (m[0][1] + m[1][0]) / s; qz = (m[0][2] + m[2][0]) / s;
+            } else if (m[1][1] > m[2][2]) {
+                const s = Math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2; qw = (m[0][2] - m[2][0]) / s;
+                qx = (m[0][1] + m[1][0]) / s; qy = 0.25 * s; qz = (m[1][2] + m[2][1]) / s;
+            } else {
+                const s = Math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2; qw = (m[1][0] - m[0][1]) / s;
+                qx = (m[0][2] + m[2][0]) / s; qy = (m[1][2] + m[2][1]) / s; qz = 0.25 * s;
+            }
+            const v = viewer.getView();
+            v[4] = qx; v[5] = qy; v[6] = qz; v[7] = qw;
+            viewer.setView(v);
+        }
+        viewer.render();
+    }
+
+    document.getElementById("b-style").addEventListener("click", () => { mode = mode === "cartoon" ? "beads" : "cartoon"; applyStyle(); });
+    document.getElementById("b-rna").addEventListener("click", () => { showRna = !showRna; applyStyle(); });
+    document.getElementById("b-reset").addEventListener("click", figureView);
+
+    // Hover: which subunit, which residue (human structure and C. elegans numbering) and the changed peptides there
+    const tooltip = document.getElementById("tooltip");
+    function wormPosition(seg, resi) {
+        for (let k = 0; k < seg.length; k++) {
+            const s = seg[k];
+            if (resi >= s[0] && resi < s[0] + s[2]) return s[1] + (resi - s[0]);
+        }
+        return null;
+    }
+    viewer.setHoverable({ atom: "CA" }, true, function(atom, v, event, container) {
+        if (!atom) return;
+        const info = INFO[atom.chain] || {};
+        let text = "<b>" + (info.t || ("chain " + atom.chain)) + "</b><br>residue " + atom.resi + " of the structure";
+        (info.w || []).forEach(sub => {                        // sub: [C. elegans name, numbering, changed peptides]
+            const w = wormPosition(sub[1], atom.resi);
+            if (w === null) return;
+            text += "<br>" + sub[0] + " residue " + w;
+            sub[2].filter(p => w >= p[0] && w <= p[1]).slice(0, 4).forEach(p => { text += "<br>" + p[2]; });
+        });
+        tooltip.innerHTML = text;
+        tooltip.style.display = "block";
+        tooltip.style.left = (event.x + 12) + "px";
+        tooltip.style.top = (event.y + 12) + "px";
+    }, function() {
+        tooltip.style.display = "none";
+    });
+    applyStyle();
+    figureView();
+    document.getElementById("note").textContent = __NOTE__;
+
+    window.COMPLEX_READY = { atoms: atoms.length, painted: Object.keys(PAINT).length };
+</script>
+</body>
+</html>
+"""
+
+def soften_color(color, fraction=COMPLEX_TINT_SOFTEN):
+    """A chain color mixed with white, as the viewer draws it (the legend uses the same colors)."""
+    r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#{:02x}{:02x}{:02x}".format(*(round(v + (255 - v) * fraction) for v in (r, g, b)))
+
+def render_complex_viewer(structure_text, chain_info, paint, style, view, height=620, mark=0.0, note="", zoom=1.0):
+    """HTML of the 3D viewer of one complex (text template; the structure is passed as it is stored)."""
+    return (COMPLEX_VIEWER_HTML
+            .replace("__HEIGHT__", str(int(height)))
+            .replace("__STRUCTURE__", structure_text)
+            .replace("__INFO__", json.dumps(chain_info, separators=(",", ":")))
+            .replace("__PAINT__", json.dumps(paint, separators=(",", ":")))
+            .replace("__VIEW__", json.dumps(view) if view else "null")
+            .replace("__SOFTEN__", str(COMPLEX_TINT_SOFTEN))
+            .replace("__MARK__", str(float(mark)))
+            .replace("__ZOOM__", str(float(zoom)))
+            .replace("__NOTE__", json.dumps(note))
+            .replace("__STYLE__", "beads" if style == "beads" else "cartoon"))
+
+# ============================================================
 # Tutorial helpers
 # ============================================================
 TUTORIAL_DIR = "tutorial"                      # screenshots of the Search page, stored at twice their display size
@@ -1585,7 +1920,7 @@ def tutorial_image(name):
 # Shared parts of the Search and Compare pages
 # ============================================================
 def sidebar_inputs(page):
-    """Sidebar of the Search and Compare pages.
+    """Sidebar of the Search, Compare and Complexes pages.
 
     Returns the query, the selected comparison (Search page only, otherwise None), the two cutoffs and the
     color mode. The protein and the settings stay the same when the user moves between the two pages.
@@ -1593,16 +1928,16 @@ def sidebar_inputs(page):
     with st.sidebar:
         st.header("Search Parameters")
 
-        # Session State Logic - Default to UNC-54
-        keep_choice("search_term", "UNC-54")
-
-        # 1. Search Box
-        query = st.text_input("Search gene or UniProt ID:", key="search_term")
-        st.write("")
+        # 1. Search Box (default UNC-54); the Complexes page shows whole machines and has none
+        query = None
+        if page != "Complexes":
+            keep_choice("search_term", "UNC-54")
+            query = st.text_input("Search gene or UniProt ID:", key="search_term")
+            st.write("")
 
         # 2. Comparison (the Compare page shows several, chosen on the page itself)
         selected_condition = None
-        if page == "Search":
+        if page in ("Search", "Complexes"):
             keep_choice("condition_select", conditions[0], valid=conditions)
             selected_condition = st.selectbox("Stress condition:", conditions, key="condition_select")
         else:
@@ -1616,7 +1951,8 @@ def sidebar_inputs(page):
         with st.expander("Visualization Settings"):
             color_mode = st.selectbox("Peptide color mode:", [COLOR_MODE_DIRECTION, COLOR_MODE_HEATMAP, COLOR_MODE_TYPE])
 
-    remember_choice("search_term", query)
+    if query is not None:
+        remember_choice("search_term", query)
     if selected_condition is not None:
         remember_choice("condition_select", selected_condition)
     return query, selected_condition, fc_cutoff, p_cutoff, color_mode
@@ -1673,6 +2009,17 @@ def open_compare(gene):
     st.session_state["compare_conditions"] = list(conditions)
     st.session_state["nav_page"] = "Compare"
 
+def open_complex(group, model, condition):
+    """Button of the tutorial: show one structural model on the Complexes page in one comparison."""
+    st.session_state["cx_group"] = group
+    st.session_state["cx_model"] = model
+    remember_choice("cx_group", group)
+    remember_choice("cx_model_" + group, model)
+    if condition in conditions:
+        st.session_state["condition_select"] = condition
+        remember_choice("condition_select", condition)
+    st.session_state["nav_page"] = "Complexes"
+
 def toggle_compare_conflicts():
     """Button under the map of the Compare page: add or hide the peptides with conflicting directions."""
     st.session_state["cmp_show_conflicts"] = not st.session_state.get("cmp_show_conflicts", False)
@@ -1689,7 +2036,7 @@ COMPARE_GROUP_LABELS = {"aging": "WT aging", "q35aging": "Q35 aging", "polyq": "
 # ============================================================
 page = st.radio(
     "Main Navigation", 
-    ["Search", "Compare", "About", "Guides", "Tutorial"], 
+    ["Search", "Compare", "Complexes", "About", "Guides", "Tutorial"], 
     horizontal=True,
     label_visibility="collapsed",
     key="nav_page"
@@ -1909,12 +2256,25 @@ elif page == "Guides":
     * **Open on the Search page:** Choose a comparison under the summary table to see it in detail on the Search page.
     """)
 
+    st.markdown("---")
+
+    st.markdown("### 8. Complexes Page")
+    st.markdown("""
+    The **Complexes** tab shows the proteostasis machines of the study on the structures used in the manuscript, colored with the data of the comparison chosen in the sidebar.
+
+    * **Machine and model:** Choose HSP90, TRiC, the 26S proteasome or the ribosome, and then one of its structures, for example the HSP90 client-maturation and client-loading complexes, open and closed TRiC, the substrate-free and substrate-engaged proteasome, or the collided disome. The line under the two boxes names the PDB entry, its reference and where the model is used in the study.
+    * **Structure:** The structures are human. Every *C. elegans* subunit is placed on its human orthologue by sequence alignment, and the residues of its changed peptides are colored: purple for less and blue for more PK-accessible, as everywhere on the site. Drag to rotate and scroll to zoom. Hover over a residue to see the subunit, the residue number in the structure and in the *C. elegans* protein, and the changed peptides there. The buttons in the viewer switch between cartoon and beads, hide the RNA of the ribosome and reset the view.
+    * **Subunits in this model:** Each *C. elegans* protein of the model with its human orthologue, its part of the machine, its chains, and the number of quantified and changed peptides in the comparison. A selector opens one subunit on the Search page.
+    * **Orthologue mapping:** The table of *C. elegans*–human pairs for the machine, with UniProt accessions, sequence identity and the models that contain each subunit. Below the table, choose a pair to convert a *C. elegans* residue number into the human one and to see the alignment.
+    * A changed peptide is shown only when its residues are present in the model. The count above the structure says how many are.
+    """)
+
 elif page == "Tutorial":
     # The numbers in this text and the screenshots in tutorial/ come from the same data (Table S1, 12-13-26 build)
     # at the default filter settings. Refresh both together when the data or the page layout changes.
     st.title("Tutorial")
     st.markdown("""
-    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page and ends on the Compare page.
+    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page and then the Compare and Complexes pages.
     It uses the aging comparison *wt day9/wt day1* (wild-type animals at day 9 vs day 1 of adulthood) with the default
     filter settings and takes about five minutes. Each step says what to do and what to read from the page.
     """)
@@ -2036,12 +2396,32 @@ elif page == "Tutorial":
     """)
 
     st.markdown("---")
+    st.markdown("### 9. See HSP90 in its complexes")
+    st.markdown("""
+    The **Complexes** tab places the changed peptides on the human structures used in the study. No *C. elegans*
+    structure of these complexes exists, so HSP90 (DAF-21) is placed on human HSP90α by sequence alignment (78% identical
+    residues). In *wt day9/wt day1*, four of the five changed peptides lie on residues that are present in the
+    client-maturation complex of HSP90 with p23 and the glucocorticoid receptor. The fifth is the C-terminal tail
+    (residues 688–699), which is not resolved in this model. Both protomers are colored, because the data are averages
+    over all HSP90 molecules in the animal.
+    """)
+    st.button("Open HSP90 on the Complexes page", key="tutorial_open_4", on_click=open_complex, args=("HSP90", "7KRJ", TUTORIAL_CONDITION))
+    tutorial_image("9_complexes.png")
+    st.markdown("""
+    * Hover over a colored residue to see its number in the structure and in DAF-21, and the changed peptide there.
+    * Under **Model**, choose the client-loading complex to see the same peptides on HSP90 bound to HSP70 and HOP.
+    * Under **Machine**, choose TRiC, the 26S proteasome or the ribosome.
+    * **Orthologue mapping** below the structure lists the *C. elegans*–human pairs and converts residue numbers.
+    """)
+
+    st.markdown("---")
     st.markdown("### What this told us about HSP90")
     st.markdown("""
     * At day 9, five peptides of HSP90 are less PK-accessible. They lie in the N-terminal ATP-binding domain and in the C-terminal domain.
     * Its solubility and total abundance do not change at the default cutoffs.
     * In aged Q35 animals more peptides change, and one region gives conflicting readings.
     * Across all comparisons, HSP90 changes in 9 of 11. The aging comparisons share a change in the N-terminal domain, and the polyQ comparisons share one in the C-terminal domain.
+    * On the human HSP90 complexes, the day-9 peptides lie in the N-terminal and C-terminal domains of both protomers.
 
     The same steps work for any protein. The **Guides** tab describes each part of the page in detail, and the
     **About** tab describes the datasets and how to read a change in PK accessibility.
@@ -2901,6 +3281,327 @@ elif page == "Compare":
 
                 with st.expander("How to read a change in PK accessibility"):
                     st.markdown(DIRECTION_HELP)
+
+elif page == "Complexes":
+    # The structural models of the study, colored with the PK-accessibility changes of one comparison.
+    _no_query, selected_condition, fc_cutoff, p_cutoff, color_mode = sidebar_inputs(page)
+
+    st.markdown("### Protein Complexes")
+    st.markdown(
+        "The proteostasis machines of the study on the structures used in the manuscript: HSP90, TRiC, the 26S proteasome "
+        "and the collided ribosome. Each structure is colored with the peptides that change in PK accessibility in the "
+        "comparison chosen in the sidebar. The structures are human; every *C. elegans* subunit is placed on its human "
+        "orthologue by sequence alignment."
+    )
+
+    cx_signature = complex_signature()
+    cx_index = load_complex_index(cx_signature)
+    if not cx_index:
+        st.error("The structure files of the complexes were not found (folder 'complexes').")
+    else:
+        groups = [g for g in COMPLEX_GROUPS if any(e["group"] == g for e in cx_index)]
+        keep_choice("cx_group", groups[0], valid=groups)
+        group_col, model_col = st.columns([1, 2])
+        with group_col:
+            cx_group = st.selectbox("Machine:", groups, key="cx_group")
+        remember_choice("cx_group", cx_group)
+        entries = {e["id"]: e for e in cx_index if e["group"] == cx_group}
+        if st.session_state.get("cx_model") not in entries:          # first visit, or another machine was chosen
+            kept_model = st.session_state.get("kept_cx_model_" + cx_group)
+            st.session_state["cx_model"] = kept_model if kept_model in entries else next(iter(entries))
+        with model_col:
+            cx_id = st.selectbox("Model:", list(entries), key="cx_model",
+                                 format_func=lambda i: f"{entries[i]['name']} (PDB {entries[i]['pdb']})")
+        remember_choice("cx_model_" + cx_group, cx_id)
+        entry = entries[cx_id]
+
+        citation = entry.get("citation") or {}
+        source_bits = [f"PDB [{entry['pdb']}](https://www.rcsb.org/structure/{entry['pdb']})"]
+        if entry.get("resolution"):
+            source_bits.append(f"{entry['resolution']:g} Å")
+        if citation.get("first_author"):
+            author = str(citation["first_author"]).split(",")[0]
+            reference = f"{author} et al., {citation.get('journal', '')} {citation.get('year', '')}".strip()
+            if citation.get("doi"):
+                reference = f"[{reference}](https://doi.org/{citation['doi']})"
+            source_bits.append(reference)
+        st.markdown(f"**{entry['name']}.** {entry['summary']} {'; '.join(source_bits)}. In the study: {entry['used_in']}.")
+
+        structure_text, cx_chains = load_complex(cx_id, cx_signature)
+
+        # --- Peptides of every C. elegans subunit of this model in the chosen comparison (rules of the Search page) ---
+        avg_col = f"AvgLog₂({selected_condition}).conformation"
+        pval_col = f"AdjPval({selected_condition}).conformation"
+        pos_label, neg_label = direction_labels(selected_condition)
+        fold_cutoff_text = f"{2 ** fc_cutoff:.3g}-fold"
+
+        subunits = {}          # accession -> the subunit, its chains and its peptides
+        for chain in cx_chains:
+            for w in chain["worm"]:
+                sub = subunits.setdefault(w["uniprot"], {
+                    "gene": w["gene"], "uniprot": w["uniprot"], "human": chain["human"], "label": chain["label"],
+                    "module": chain["module"], "role": chain["role"], "identity": w["identity"], "chains": [], "maps": [],
+                })
+                sub["chains"].append(chain["id"])
+                sub["maps"].append((chain["id"], w["seg"]))
+        all_values = []
+        model_rows = df[df["uniprot_id"].isin(list(subunits))]
+        rows_by_protein = dict(tuple(model_rows.groupby("uniprot_id", sort=False)))
+        for acc, sub in subunits.items():
+            prot_all = rows_by_protein.get(acc, model_rows.iloc[0:0])
+            peps = prot_all[prot_all[avg_col].notna() & prot_all[pval_col].notna()].copy()
+            peps["is_sig"] = (peps[avg_col].abs() >= fc_cutoff) & (peps[pval_col] <= p_cutoff)
+            sub["peps"] = peps
+            sub["n_all"] = len(prot_all)
+            sub["n_quant"] = len(peps)
+            sub["n_changed"] = int(peps["is_sig"].sum())
+            sub["n_less"] = int((peps["is_sig"] & (peps[avg_col] > 0)).sum())
+            sub["n_more"] = int((peps["is_sig"] & (peps[avg_col] < 0)).sum())
+            all_values.extend(peps.loc[peps["is_sig"], avg_col].abs().tolist())
+        maxfc = max(all_values, default=1.0) or 1.0
+        heat_cmap = mcolors.LinearSegmentedColormap.from_list("pk_accessibility", [PK_MORE_COLOR, PK_GRADIENT_MID, PK_LESS_COLOR])
+        heat_norm = mcolors.TwoSlopeNorm(vmin=-maxfc, vcenter=0, vmax=maxfc)
+
+        # --- Color of every residue of the structure that a changed peptide covers ---
+        res_code, res_value, res_semi = {}, {}, {}       # chain -> {residue of the structure: direction, largest change, type}
+        chain_info = {}        # chain -> name, C. elegans numbering and changed peptides for the hover text
+        for chain in cx_chains:
+            if chain["kind"] != "protein":
+                continue
+            title = chain["label"] or chain["human"] or "chain"
+            if chain["worm"]:
+                title += " / " + ", ".join(dict.fromkeys(w["gene"] for w in chain["worm"]))
+            if chain["copy"]:
+                title += f" ({chain['copy']} ribosome)"
+            chain_info[chain["id"]] = {"t": f"{title} · chain {chain['id']}", "w": []}
+        for acc, sub in subunits.items():
+            peps = sub["peps"]
+            length = int(max(peps["End position"].max() if len(peps) else 0,
+                             max((s[1] + s[2] for _cid, seg in sub["maps"] for s in seg), default=0)))
+            direction, value, semi = residue_change(peps, avg_col, length)
+            changed = peps[peps["is_sig"]]
+            starts = changed["Start position"].astype(int).values
+            ends = changed["End position"].astype(int).values
+            labels = [
+                f"{int(s)}–{int(e)}: {fold_text(v)} {'less' if v > 0 else 'more'} accessible"
+                for s, e, v in zip(changed["Start position"], changed["End position"], changed[avg_col])
+            ]
+            hover_peptides = [[int(s), int(e), text] for s, e, text in zip(starts, ends, labels)]
+            present = np.zeros(len(direction), dtype=bool)       # residues of the protein that exist in this structure
+            for chain_id, seg in sub["maps"]:
+                codes = res_code.setdefault(chain_id, {})
+                values = res_value.setdefault(chain_id, {})
+                semis = res_semi.setdefault(chain_id, {})
+                for auth_start, worm_start, n in seg:
+                    lo, hi = worm_start, min(worm_start + n, len(direction))
+                    if hi <= lo:
+                        continue
+                    present[lo:hi] = True
+                    for k in np.flatnonzero(direction[lo:hi]):
+                        wpos = lo + int(k)
+                        auth = auth_start + (wpos - worm_start)
+                        # a chain can stand for two C. elegans paralogues: their changes are combined per residue
+                        codes[auth] = codes.get(auth, 0) | int(direction[wpos])
+                        if abs(value[wpos]) > abs(values.get(auth, 0.0)):
+                            values[auth] = float(value[wpos])
+                            semis[auth] = bool(semi[wpos])
+                info = chain_info.get(chain_id)
+                if info is not None:                             # hover text: numbering and changed peptides of each subunit
+                    info["w"].append([sub["gene"], seg, hover_peptides])
+            sub["n_on_model"] = int(sum(present[s:e + 1].any() for s, e in zip(starts, ends)))
+        paint_js = {}          # chain -> [[color, [residue numbers]], ...]
+        n_both_residues = 0
+        for chain_id, codes in res_code.items():
+            groups_by_color = {}
+            for auth, code in codes.items():
+                if code == 3:
+                    color = PK_BOTH_COLOR
+                    n_both_residues += 1
+                elif color_mode == COLOR_MODE_HEATMAP:
+                    color = mcolors.to_hex(heat_cmap(heat_norm(res_value[chain_id][auth])))
+                elif color_mode == COLOR_MODE_TYPE:
+                    color = TYPE_SEMI_COLOR if res_semi[chain_id][auth] else TYPE_FULL_COLOR
+                else:
+                    color = PK_LESS_COLOR if code == 1 else PK_MORE_COLOR
+                groups_by_color.setdefault(color, []).append(auth)
+            if groups_by_color:
+                paint_js[chain_id] = [[color, sorted(resi)] for color, resi in groups_by_color.items()]
+
+        # --- Result in one line ---
+        machine = [s for s in subunits.values()]
+        n_sub = len(machine)
+        n_sub_changed = sum(1 for s in machine if s["n_changed"] > 0)
+        n_changed = sum(s["n_changed"] for s in machine)
+        n_less = sum(s["n_less"] for s in machine)
+        n_more = sum(s["n_more"] for s in machine)
+        n_quant = sum(s["n_quant"] for s in machine)
+        n_on_model = sum(s.get("n_on_model", 0) for s in machine)
+        subunit_word = "protein" if n_sub == 1 else "proteins"
+        if n_quant == 0:
+            st.info(f"No peptide of the {n_sub} *C. elegans* {subunit_word} of this model was quantified in *{selected_condition}*.")
+        elif n_changed == 0:
+            st.info(f"No peptide of the {n_sub} *C. elegans* {subunit_word} of this model passes the cutoffs in *{selected_condition}* "
+                    f"({n_quant:,} peptides quantified). Adjust filters to see changes.")
+        else:
+            st.success(
+                f"In *{selected_condition}*, **{n_changed} of {n_quant:,}** quantified peptides from **{n_sub_changed} of {n_sub}** "
+                f"*C. elegans* {subunit_word} of this model change in PK accessibility (at least {fold_cutoff_text}, FDR ≤ {p_cutoff:g}): "
+                f"**{n_less}** {pos_label} and **{n_more}** {neg_label}. "
+                f"{n_on_model} of the {n_changed} lie on residues that are present in this structure and are colored."
+            )
+
+        # --- The structure ---
+        # On the large machines a colored ribbon alone is hard to see, so each changed residue also gets a small sphere
+        n_residues = entry.get("n_protein_residues", 0)
+        mark_radius = 0.0 if n_residues < 3500 else (1.7 if n_residues < 10000 else 2.1)
+        if not entry.get("view_chimerax"):
+            view_note = ""
+        elif entry.get("view_from"):         # superposed on the model of the figure, so the states can be compared
+            view_note = f"Same viewing direction as PDB {entry['view_from']} (the model of the figure in the study)"
+        else:
+            view_note = "Orientation of the figure in the study"
+        show_html(render_complex_viewer(
+            structure_text.replace("</", "<\\/"), chain_info, paint_js, entry.get("style", "cartoon"), entry.get("view_chimerax"),
+            height=620, mark=mark_radius, note=view_note, zoom=1.3 if cx_group == "Ribosome" else 1.0,
+        ), 640)
+
+        legend_items = "".join(
+            f'<span style="white-space:nowrap;margin-right:16px;"><span style="display:inline-block;width:11px;height:11px;'
+            f'border-radius:2px;background:{soften_color(color) if name not in ("rRNA", "tRNA and mRNA") else color};border:1px solid rgba(0,0,0,0.18);margin-right:6px;vertical-align:-1px;"></span>'
+            f'{html.escape(name)}</span>'
+            for name, color in entry.get("legend", [])
+        )
+        st.markdown(
+            '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:rgba(49,51,63,0.6);margin:2px 0 4px 0;">'
+            f'<span style="margin-right:10px;">Structure:</span>{legend_items}</div>',
+            unsafe_allow_html=True,
+        )
+        if color_mode == COLOR_MODE_HEATMAP:
+            st.caption(f"Peptide colors: purple = {pos_label}; blue = {neg_label}; a stronger color is a larger change. "
+                       "Dark grey = residues covered by changed peptides of both directions.")
+        elif color_mode == COLOR_MODE_TYPE:
+            st.caption("Peptide colors: red = fully tryptic; cyan = semi-tryptic. Dark grey = residues covered by changed peptides "
+                       "of both directions.")
+        else:
+            key_items = [(PK_LESS_COLOR, pos_label), (PK_MORE_COLOR, neg_label)]
+            if n_both_residues:
+                key_items.append((PK_BOTH_COLOR, "both directions (overlapping peptides)"))
+            show_color_key(key_items)
+        st.caption(
+            "Drag to rotate, scroll to zoom, and hover over a residue to see the subunit, the residue number in the structure and "
+            "in the C. elegans protein, and the changed peptides there. The buttons in the viewer switch between cartoon and "
+            "beads and reset the view. Colored residues belong to peptides that pass the filter settings in the sidebar; every "
+            "copy of a subunit in the structure is colored. Residues that are not modelled in the structure, or have no "
+            "aligned residue in the human orthologue, cannot be shown."
+        )
+
+        # --- Subunits of this model ---
+        st.markdown("---")
+        st.markdown("#### Subunits in This Model")
+        if machine:
+            subunit_rows = []
+            for sub in sorted(machine, key=lambda s: (s["module"], s["human"], s["gene"])):
+                subunit_rows.append({
+                    "C. elegans protein": sub["gene"],
+                    "UniProt": sub["uniprot"],
+                    "Human orthologue": sub["human"] if sub["label"] in ("", sub["human"]) else f"{sub['label']} ({sub['human']})",
+                    "Part": sub["module"],
+                    "Chains": ", ".join(sub["chains"]),
+                    "Identity (%)": round(float(sub["identity"]), 1),
+                    "Quantified": sub["n_quant"],
+                    "Changed": sub["n_changed"],
+                    "Less": sub["n_less"],
+                    "More": sub["n_more"],
+                    "On the structure": sub.get("n_on_model", 0),
+                })
+            st.dataframe(pd.DataFrame(subunit_rows), hide_index=True)
+            st.caption(
+                f"Quantified, Changed, Less and More: the peptide counts of the Search page for each protein in "
+                f"*{selected_condition}* (less or more PK-accessible). On the structure: changed peptides with at least one "
+                "residue that is present in this model. Identity: identical residues among the aligned positions of the "
+                "C. elegans protein and its human orthologue."
+            )
+            pick_col, button_col = columns_bottom([1.6, 2.4])
+            with pick_col:
+                detail_acc = st.selectbox(
+                    "See one subunit in detail:", [s["uniprot"] for s in sorted(machine, key=lambda s: s["gene"])],
+                    format_func=lambda a: f"{subunits[a]['gene']} ({a})",
+                )
+            with button_col:
+                st.button("Open on the Search page", key="cx_open_search", on_click=open_protein_on_search, args=(detail_acc,))
+        else:
+            st.markdown("This model has no chain with a *C. elegans* orthologue in the data.")
+
+        # --- Orthologue mapping ---
+        orthologs = load_orthologs(cx_signature)
+        group_pairs = [p for p in orthologs["pairs"] if p["group"] == cx_group]
+        with st.expander(f"Orthologue mapping between C. elegans and human: {cx_group} ({len(group_pairs)} pairs)"):
+            st.markdown(
+                "No *C. elegans* structure exists for these complexes, so each *C. elegans* subunit is assigned to its human "
+                "counterpart and its residue positions are transferred by pairwise global alignment (BLOSUM62). The table "
+                "lists every pair used on this page."
+            )
+            ortholog_table = pd.DataFrame([{
+                "C. elegans protein": p["worm_gene"],
+                "UniProt": p["worm_uniprot"],
+                "Length": p["worm_length"],
+                "Human orthologue": p["human_gene"],
+                "Human UniProt": p["human_uniprot"],
+                "Human length": p["human_length"],
+                "Aligned": p["aligned"],
+                "Identity (%)": p["identity_pct"],
+                "Peptides in the data": p["peptides_in_table"],
+                "Models": ", ".join(p["models"]),
+                "Human protein": p["human_protein"],
+                "Assignment": p["source"],
+            } for p in group_pairs])
+            st.dataframe(ortholog_table, hide_index=True)
+            st.caption("Aligned: residue pairs in the alignment. Identity: identical residues among them. Peptides in the data: "
+                       "peptides of the C. elegans protein in the table of the study. Models: PDB entries on this page that contain the "
+                       "subunit. Assignment: pairs of the subunit tables of the study, or pairs added for this page (the "
+                       "co-chaperones HSP70 and HOP of the client-loading complex).")
+
+            if group_pairs:
+                pair_keys = [f"{p['worm_uniprot']}|{p['human_gene']}" for p in group_pairs]
+                pair_names = {f"{p['worm_uniprot']}|{p['human_gene']}": p for p in group_pairs}
+                number_col, residue_col = st.columns([2, 1])
+                with number_col:
+                    pair_key = st.selectbox("Residue numbering of one pair:", pair_keys,
+                                            format_func=lambda k: f"{pair_names[k]['worm_gene']} ({pair_names[k]['worm_uniprot']}) ↔ "
+                                                                  f"human {pair_names[k]['human_gene']} ({pair_names[k]['human_uniprot']})")
+                pair = orthologs["alignments"].get(pair_key)
+                chosen = pair_names[pair_key]
+                if pair:
+                    with residue_col:
+                        worm_residue = st.number_input("C. elegans residue:", min_value=1, max_value=int(chosen["worm_length"]), value=1, step=1)
+                    human_residue = None
+                    for w0, h0, n in pair["seg"]:
+                        if w0 <= worm_residue < w0 + n:
+                            human_residue = h0 + (worm_residue - w0)
+                            break
+                    worm_aa = pair["worm_seq"][int(worm_residue) - 1]
+                    if human_residue is None:
+                        st.markdown(f"{chosen['worm_gene']} **{worm_aa}{int(worm_residue)}** has no aligned residue in human {chosen['human_gene']}.")
+                    else:
+                        human_aa = pair["human_seq"][human_residue - 1]
+                        st.markdown(f"{chosen['worm_gene']} **{worm_aa}{int(worm_residue)}** ↔ human {chosen['human_gene']} "
+                                    f"**{human_aa}{human_residue}**" + (" (identical residue)." if worm_aa == human_aa else "."))
+                    st.code(alignment_text(pair, chosen["worm_gene"], chosen["human_gene"]), language=None)
+                    st.caption("Upper line: C. elegans protein; lower line: human orthologue; | marks identical residues. "
+                               "Numbers are positions in the UniProt sequences.")
+
+        with st.expander("How the data are placed on the structures"):
+            st.markdown("""
+- **Structures.** The models are the PDB entries named in the manuscript. The viewer draws the protein backbone of every chain (and the RNA backbone of the ribosomes); side chains, ligands and water are left out.
+- **Orthologues.** Each *C. elegans* subunit is assigned to its human counterpart, and residue positions are transferred by pairwise global alignment with the BLOSUM62 matrix, as in the study.
+- **Residue numbers.** The residue numbering of every chain was checked against the UniProt sequence of the human protein, and offsets were corrected (for example the propeptides of the proteasome β subunits).
+- **What is colored.** Every residue of the structure that corresponds to a residue of a changed peptide. A changed peptide is not shown when its residues are missing from the model or have no aligned residue in the human orthologue. Residues covered by changed peptides of both directions are dark grey. On TRiC and the proteasome, each colored residue also carries a small sphere so that it can be seen on the large structure.
+- **Orientation.** The models of the figures open in the orientation of the figures. The other states of a machine were superposed on the model of the figure (HSP90 dimer, one TRiC ring, the 20S core particle, the ribosomal proteins) and open in the same viewing direction, so that states can be compared.
+- **Copies.** When a structure contains several copies of a subunit (the two rings of TRiC and of the core particle, the two ribosomes of the disome), every copy is colored, because the data are averages over all copies of the protein in the animal.
+- **Other chains.** Clients, substrates, ubiquitin, collision sensors and RNA are shown for orientation and are not colored. Co-chaperones (p23, HSP70 and HOP) are colored with the data of their *C. elegans* orthologues.
+- **Keep in mind.** PK accessibility is measured in native lysates of *C. elegans*; the structures are human complexes in one defined state. A changed peptide on a structure shows where the change lies, not which state the protein is in.
+- Sequences and accessions are from UniProt, and structures from the RCSB Protein Data Bank.
+""")
 
 # ============================================================
 # FOOTER / CONTACT INFO (Updated: Strict Left Alignment)
