@@ -1904,7 +1904,8 @@ def render_complex_viewer(structure_text, chain_info, paint, style, view, height
 # ---------------------------------------------------------------------------------------------------------
 # View "As in Figure 2": the recipe of the ChimeraX command files of Figure 2, drawn live by the Mol* viewer.
 # HSP90, TRiC and the proteasome: ribbon inside a molecular surface, both 85% transparent and tinted by chain,
-# with opaque patches for the changed peptides. Ribosome: all atoms, colored by subunit, patches on the atoms.
+# with opaque patches for the changed peptides. Ribosome: all atoms, colored by subunit, patches on the atoms,
+# drawn as Figure 2I looks ("lighting flat"): pale flat colors with black outlines, no shading.
 # The coordinates are fetched from the RCSB PDB by the visitor's browser.
 # ---------------------------------------------------------------------------------------------------------
 MOLSTAR_VERSION = "5.14.0"
@@ -1921,8 +1922,9 @@ FIGURE_COLORS = {
     "CCT4": "#EEDD82", "CCT1": "#808080", "CCT3": "#DB7093", "CCT6": "#FCCDE5",
     "RP lid": "#7F8C8D", "RP base": "#6C8EA4", "RP AAA+ motor": "#E67E22", "CP α ring": "#66BB6A", "CP β ring": "#F8C291",
     "substrate": "#FF0000",
-    "60S proteins": "#FFFFFF", "rRNA": "#FFFFFF", "tRNA and mRNA": "#FFFFFF", "40S proteins": "#ADD8E6",
-    "collision interface": "#FFC0CB",
+    "60S proteins": "#FFFFFF", "rRNA": "#FFFFFF", "tRNA and mRNA": "#FFFFFF",
+    # lightblue and pink at 30% and 10% transparency in flat light, as they come out in Figure 2I
+    "40S proteins": "#DCEFF4", "collision interface": "#F8E0EC",
 }
 
 def residue_ranges(residues):
@@ -2021,6 +2023,7 @@ FIGURE_VIEWER_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
 const SCENE = __SCENE__;
 const VIEW = __VIEW__;             // camera of the figure (ChimeraX "view matrix camera"), or null
 const FIT = __FIT__;               // share of the bounding sphere that fills the view
+const LOOK = __LOOK__;             // "atoms": flat light with outlines, as Figure 2I (ChimeraX "lighting flat")
 const statusBox = document.getElementById("status");
 function fail(message) { statusBox.style.display = "block"; statusBox.textContent = message; window.COMPLEX_FAILED = message; }
 (async () => {
@@ -2043,6 +2046,13 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
   }
   const canvas = plugin.canvas3d;
   canvas.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });   // again: a scene can reset them
+  if (LOOK === "atoms") {
+    // Flat light (no lamp, full ambient), black outlines and no shading of crevices: the colors come out as chosen
+    canvas.setProps({
+      renderer: { ambientIntensity: 1.0, light: [{ inclination: 150, azimuth: 320, color: 0xFFFFFF, intensity: 0.0 }] },
+      postprocessing: { outline: { name: "on", params: { scale: 1, threshold: 0.33, color: 0x000000, includeTransparent: true } },
+                        occlusion: { name: "off", params: {} } } });
+  }
   function figureView(durationMs) {
     const sphere = canvas.boundingSphereVisible && canvas.boundingSphereVisible.radius > 1 ? canvas.boundingSphereVisible : canvas.boundingSphere;
     if (!sphere || !(sphere.radius > 1)) return false;
@@ -2071,14 +2081,15 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
 })().catch(error => fail("The structure viewer stopped. Choose the Ribbons view above."));
 </script></body></html>"""
 
-def render_figure_viewer(scene, view, note, fit, height=620):
-    """HTML of the Figure 2 view of one model."""
+def render_figure_viewer(scene, view, note, fit, height=620, look="surface"):
+    """HTML of the Figure 2 view of one model; look "atoms" draws flat with outlines (the ribosome of Figure 2I)."""
     return (FIGURE_VIEWER_HTML
             .replace("__CDN__", MOLSTAR_CDN)
             .replace("__HEIGHT__", str(int(height)))
             .replace("__SCENE__", json.dumps(scene, separators=(",", ":")).replace("</", "<\\/"))
             .replace("__VIEW__", json.dumps(view) if view else "null")
             .replace("__FIT__", str(float(fit)))
+            .replace("__LOOK__", json.dumps(look))
             .replace("__NOTE__", json.dumps(note)))
 # ============================================================
 # Tutorial helpers
@@ -3693,7 +3704,8 @@ elif page == "PN Machinery":
                                                 "tooltip": "Changed: " + text})
             scene = figure_scene(entry["pdb"], figure_chains, paint_js, entry.get("style", "cartoon"),
                                  [tooltip_chains, tooltip_patches], n_residues)
-            show_html(render_figure_viewer(scene, entry.get("view_chimerax"), view_note, FIGURE_FIT.get(cx_group, 0.9), height=620), 640)
+            show_html(render_figure_viewer(scene, entry.get("view_chimerax"), view_note, FIGURE_FIT.get(cx_group, 0.9), height=620,
+                                           look="atoms" if entry.get("style") == "beads" else "surface"), 640)
         else:
             # every machine opens as ribbons here (the ribosome too); the button in the viewer switches to beads
             show_html(render_complex_viewer(
