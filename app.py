@@ -174,7 +174,7 @@ st.markdown("""
     }
 
     /* --- 8. NAVBAR IN NARROW WINDOWS: the six tabs move beside the logo instead of over it --- */
-    @media (max-width: 1270px) {
+    @media (max-width: 1320px) {
         div[role="radiogroup"] {
             justify-content: flex-end !important;
             padding-right: 12px !important;
@@ -221,6 +221,12 @@ st.markdown("""
         div[role="radiogroup"] label:has(input:checked) p {
             color: #006064 !important;
             background-color: #F0FBFC;
+        }
+    }
+    @media (max-width: 350px) {
+        div[role="radiogroup"] p {
+            font-size: 11.5px !important;
+            padding: 8px 3px;
         }
     }
     </style>
@@ -1588,7 +1594,7 @@ def render_interactive_dashboard(pdb_content, file_format, peptides_df, fc_cutof
     return html_code
 
 # ============================================================
-# Protein complexes: the structural models of the study, colored with the data
+# PN machinery: the structural models of the study, colored with the data
 # ============================================================
 # The files in complexes/ are prepared from the PDB entries named in the manuscript: a backbone trace of
 # every chain with its secondary structure, what each chain is, and for every C. elegans subunit the map
@@ -1625,7 +1631,7 @@ def load_complex(pdb_id, signature):
         chains.append({
             "id": chain["id"], "kind": chain["kind"], "human": chain.get("human", ""), "label": chain.get("label", ""),
             "role": chain.get("role", ""), "module": chain.get("module", ""), "copy": chain.get("copy", ""),
-            "n": len(chain["resi"]), "worm": chain.get("worm", []),
+            "n": len(chain["resi"]), "worm": chain.get("worm", []), "legend": chain.get("legend", ""),
         })
     return text, chains
 
@@ -1691,7 +1697,7 @@ def alignment_text(pair, worm_name, human_name, width=60):
     return "\n".join(lines)
 
 def open_protein_on_search(accession):
-    """Button of the Complexes page: show one subunit on the Search page (the comparison stays the same)."""
+    """Button of the PN Machinery page: show one subunit on the Search page (the comparison stays the same)."""
     st.session_state["search_term"] = accession
     remember_choice("search_term", accession)
     st.session_state["nav_page"] = "Search"
@@ -1920,7 +1926,7 @@ def tutorial_image(name):
 # Shared parts of the Search and Compare pages
 # ============================================================
 def sidebar_inputs(page):
-    """Sidebar of the Search, Compare and Complexes pages.
+    """Sidebar of the Search, Compare and PN Machinery pages.
 
     Returns the query, the selected comparison (Search page only, otherwise None), the two cutoffs and the
     color mode. The protein and the settings stay the same when the user moves between the two pages.
@@ -1928,16 +1934,16 @@ def sidebar_inputs(page):
     with st.sidebar:
         st.header("Search Parameters")
 
-        # 1. Search Box (default UNC-54); the Complexes page shows whole machines and has none
+        # 1. Search Box (default UNC-54); the PN Machinery page shows whole machines and has none
         query = None
-        if page != "Complexes":
+        if page != "PN Machinery":
             keep_choice("search_term", "UNC-54")
             query = st.text_input("Search gene or UniProt ID:", key="search_term")
             st.write("")
 
         # 2. Comparison (the Compare page shows several, chosen on the page itself)
         selected_condition = None
-        if page in ("Search", "Complexes"):
+        if page in ("Search", "PN Machinery"):
             keep_choice("condition_select", conditions[0], valid=conditions)
             selected_condition = st.selectbox("Stress condition:", conditions, key="condition_select")
         else:
@@ -2010,7 +2016,7 @@ def open_compare(gene):
     st.session_state["nav_page"] = "Compare"
 
 def open_complex(group, model, condition):
-    """Button of the tutorial: show one structural model on the Complexes page in one comparison."""
+    """Button of the tutorial: show one structural model on the PN Machinery page in one comparison."""
     st.session_state["cx_group"] = group
     st.session_state["cx_model"] = model
     remember_choice("cx_group", group)
@@ -2018,7 +2024,7 @@ def open_complex(group, model, condition):
     if condition in conditions:
         st.session_state["condition_select"] = condition
         remember_choice("condition_select", condition)
-    st.session_state["nav_page"] = "Complexes"
+    st.session_state["nav_page"] = "PN Machinery"
 
 def toggle_compare_conflicts():
     """Button under the map of the Compare page: add or hide the peptides with conflicting directions."""
@@ -2036,7 +2042,7 @@ COMPARE_GROUP_LABELS = {"aging": "WT aging", "q35aging": "Q35 aging", "polyq": "
 # ============================================================
 page = st.radio(
     "Main Navigation", 
-    ["Search", "Compare", "Complexes", "About", "Guides", "Tutorial"], 
+    ["Search", "Compare", "PN Machinery", "About", "Guides", "Tutorial"], 
     horizontal=True,
     label_visibility="collapsed",
     key="nav_page"
@@ -2258,9 +2264,9 @@ elif page == "Guides":
 
     st.markdown("---")
 
-    st.markdown("### 8. Complexes Page")
+    st.markdown("### 8. PN Machinery Page")
     st.markdown("""
-    The **Complexes** tab shows the proteostasis machines of the study on the structures used in the manuscript, colored with the data of the comparison chosen in the sidebar.
+    The **PN Machinery** tab shows the proteostasis network (PN) machinery of the study on the structures used in the manuscript, colored with the data of the comparison chosen in the sidebar.
 
     * **Machine and model:** Choose HSP90, TRiC, the 26S proteasome or the ribosome, and then one of its structures, for example the HSP90 client-maturation and client-loading complexes, open and closed TRiC, the substrate-free and substrate-engaged proteasome, or the collided disome. The line under the two boxes names the PDB entry, its reference and where the model is used in the study.
     * **Structure:** The structures are human. Every *C. elegans* subunit is placed on its human orthologue by sequence alignment, and the residues of its changed peptides are colored: purple for less and blue for more PK-accessible, as everywhere on the site. Drag to rotate and scroll to zoom. Hover over a residue to see the subunit, the residue number in the structure and in the *C. elegans* protein, and the changed peptides there. The buttons in the viewer switch between cartoon and beads, hide the RNA of the ribosome and reset the view.
@@ -2274,7 +2280,7 @@ elif page == "Tutorial":
     # at the default filter settings. Refresh both together when the data or the page layout changes.
     st.title("Tutorial")
     st.markdown("""
-    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page and then the Compare and Complexes pages.
+    This walk-through follows one protein, **HSP90 (DAF-21)**, through the Search page and then the Compare and PN Machinery pages.
     It uses the aging comparison *wt day9/wt day1* (wild-type animals at day 9 vs day 1 of adulthood) with the default
     filter settings and takes about five minutes. Each step says what to do and what to read from the page.
     """)
@@ -2398,14 +2404,14 @@ elif page == "Tutorial":
     st.markdown("---")
     st.markdown("### 9. See HSP90 in its complexes")
     st.markdown("""
-    The **Complexes** tab places the changed peptides on the human structures used in the study. No *C. elegans*
+    The **PN Machinery** tab places the changed peptides on the human structures used in the study. No *C. elegans*
     structure of these complexes exists, so HSP90 (DAF-21) is placed on human HSP90α by sequence alignment (78% identical
     residues). In *wt day9/wt day1*, four of the five changed peptides lie on residues that are present in the
     client-maturation complex of HSP90 with p23 and the glucocorticoid receptor. The fifth is the C-terminal tail
     (residues 688–699), which is not resolved in this model. Both protomers are colored, because the data are averages
     over all HSP90 molecules in the animal.
     """)
-    st.button("Open HSP90 on the Complexes page", key="tutorial_open_4", on_click=open_complex, args=("HSP90", "7KRJ", TUTORIAL_CONDITION))
+    st.button("Open HSP90 on the PN Machinery page", key="tutorial_open_4", on_click=open_complex, args=("HSP90", "7KRJ", TUTORIAL_CONDITION))
     tutorial_image("9_complexes.png")
     st.markdown("""
     * Hover over a colored residue to see its number in the structure and in DAF-21, and the changed peptide there.
@@ -3282,13 +3288,13 @@ elif page == "Compare":
                 with st.expander("How to read a change in PK accessibility"):
                     st.markdown(DIRECTION_HELP)
 
-elif page == "Complexes":
+elif page == "PN Machinery":
     # The structural models of the study, colored with the PK-accessibility changes of one comparison.
     _no_query, selected_condition, fc_cutoff, p_cutoff, color_mode = sidebar_inputs(page)
 
-    st.markdown("### Protein Complexes")
+    st.markdown("### PN Machinery")
     st.markdown(
-        "The proteostasis machines of the study on the structures used in the manuscript: HSP90, TRiC, the 26S proteasome "
+        "The proteostasis network (PN) machinery of the study on the structures used in the manuscript: HSP90, TRiC, the 26S proteasome "
         "and the collided ribosome. Each structure is colored with the peptides that change in PK accessibility in the "
         "comparison chosen in the sidebar. The structures are human; every *C. elegans* subunit is placed on its human "
         "orthologue by sequence alignment."
@@ -3450,6 +3456,14 @@ elif page == "Complexes":
                 f"{n_on_model} of the {n_changed} lie on residues that are present in this structure and are colored."
             )
 
+        if 0 < n_sub <= 10:
+            # Models with few C. elegans proteins: each protein with its count, so that one without a change is seen too
+            per_protein = []
+            for s in machine:
+                count = f"{s['n_changed']} of {s['n_quant']}"
+                per_protein.append(f"{s['gene']} ({s['label'] or s['human']}) " + (f"**{count}**" if s["n_changed"] else count))
+            st.markdown("Changed of quantified peptides, by *C. elegans* protein: " + " · ".join(per_protein))
+
         # --- The structure ---
         # On the large machines a colored ribbon alone is hard to see, so each changed residue also gets a small sphere
         n_residues = entry.get("n_protein_residues", 0)
@@ -3465,15 +3479,29 @@ elif page == "Complexes":
             height=620, mark=mark_radius, note=view_note, zoom=1.3 if cx_group == "Ribosome" else 1.0,
         ), 640)
 
+        legend_worm = {}       # legend entry -> C. elegans proteins of its chains
+        for chain in cx_chains:
+            if chain["kind"] == "protein":
+                legend_worm.setdefault(chain["legend"], []).append([w["gene"] for w in chain["worm"]])
+
+        def legend_label(name):
+            per_chain = legend_worm.get(name, [])
+            genes = list(dict.fromkeys(g for chain_genes in per_chain for g in chain_genes))
+            same_name = [g for g in genes if g.replace("-", "").upper() == name.replace("-", "").replace(" ", "").upper()]
+            if per_chain and all(per_chain) and 1 <= len(genes) <= 2 and not same_name:
+                return f"{name} / {', '.join(genes)}"
+            return name                                  # no orthologue in the data, many of them, or the same name (CCT1 and CCT-1)
+
+        legend_has_worm = any(legend_label(name) != name for name, _color in entry.get("legend", []))
         legend_items = "".join(
             f'<span style="white-space:nowrap;margin-right:16px;"><span style="display:inline-block;width:11px;height:11px;'
             f'border-radius:2px;background:{soften_color(color) if name not in ("rRNA", "tRNA and mRNA") else color};border:1px solid rgba(0,0,0,0.18);margin-right:6px;vertical-align:-1px;"></span>'
-            f'{html.escape(name)}</span>'
+            f'{html.escape(legend_label(name))}</span>'
             for name, color in entry.get("legend", [])
         )
         st.markdown(
             '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:rgba(49,51,63,0.6);margin:2px 0 4px 0;">'
-            f'<span style="margin-right:10px;">Structure:</span>{legend_items}</div>',
+            f'<span style="margin-right:10px;">Structure{" (human / <i>C. elegans</i>)" if legend_has_worm else ""}:</span>{legend_items}</div>',
             unsafe_allow_html=True,
         )
         if color_mode == COLOR_MODE_HEATMAP:

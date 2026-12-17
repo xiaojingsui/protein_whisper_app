@@ -23,9 +23,9 @@ It integrates:
 
   Compare page: one protein in all stress conditions at once (summary table, peptide maps on one residue axis, peptides shared between comparisons, two structures side by side)
 
-  Complexes page: the peptide data on the human structures used in the study (HSP90, TRiC, 26S proteasome and collided ribosome; 11 models in `complexes/`), with the C. elegans–human orthologue mapping
+  PN Machinery page: the peptide data on the human structures of the proteostasis network (PN) machinery used in the study (HSP90, TRiC, 26S proteasome and collided ribosome; 11 models in `complexes/`), with the C. elegans–human orthologue mapping
 
-  Tutorial page: a step-by-step walk-through of the Search, Compare and Complexes pages with HSP90 (DAF-21) as the example (screenshots in `tutorial/`)
+  Tutorial page: a step-by-step walk-through of the Search, Compare and PN Machinery pages with HSP90 (DAF-21) as the example (screenshots in `tutorial/`)
 
 This tool was developed to explore large-scale proteome conformation datasets across aging, polyQ proteotoxicity (Q24, Q35, Q40), aging of Q35 animals, and the temperature-sensitive myosin mutant (myosin-ts).
 

@@ -1,6 +1,6 @@
 # complexes/
 
-Data of the **Complexes** page of Protein Whisper: the human structural models named in the manuscript, in a compact form that the page can load quickly, and the *C. elegans*–human orthologue pairs used to place the peptide data on them.
+Data of the **PN Machinery** page of Protein Whisper: the human structural models named in the manuscript, in a compact form that the page can load quickly, and the *C. elegans*–human orthologue pairs used to place the peptide data on them.
 
 ## Models
 
