@@ -9,7 +9,7 @@ It integrates:
   
   Protein-level abundance (soluble / pellet / total)
   
-  Interactive 3D visualization with 3Dmol.js
+  Interactive 3D visualization with 3Dmol.js and Mol*
   
   Volcano plots for conformation changes
   
@@ -23,7 +23,7 @@ It integrates:
 
   Compare page: one protein in all stress conditions at once (summary table, peptide maps on one residue axis, peptides shared between comparisons, two structures side by side)
 
-  PN Machinery page: the peptide data on the human structures of the proteostasis network (PN) machinery used in the study (HSP90, TRiC, 26S proteasome and collided ribosome; 11 models in `complexes/`), with the C. elegans–human orthologue mapping
+  PN Machinery page: the peptide data on the human structures of the proteostasis network (PN) machinery used in the study (HSP90, TRiC, 26S proteasome and collided ribosome; 11 models in `complexes/`), drawn as in Figure 2 of the study (transparent surface with opaque patches for the changed peptides; structures loaded from the RCSB PDB) or as light ribbons, with the C. elegans–human orthologue mapping
 
   Tutorial page: a step-by-step walk-through of the Search, Compare and PN Machinery pages with HSP90 (DAF-21) as the example (screenshots in `tutorial/`)
 

@@ -1632,6 +1632,7 @@ def load_complex(pdb_id, signature):
             "id": chain["id"], "kind": chain["kind"], "human": chain.get("human", ""), "label": chain.get("label", ""),
             "role": chain.get("role", ""), "module": chain.get("module", ""), "copy": chain.get("copy", ""),
             "n": len(chain["resi"]), "worm": chain.get("worm", []), "legend": chain.get("legend", ""),
+            "color": chain.get("color", "#CCCCCC"),
         })
     return text, chains
 
@@ -1898,6 +1899,180 @@ def render_complex_viewer(structure_text, chain_info, paint, style, view, height
             .replace("__NOTE__", json.dumps(note))
             .replace("__STYLE__", "beads" if style == "beads" else "cartoon"))
 
+# ---------------------------------------------------------------------------------------------------------
+# View "As in Figure 2": the recipe of the ChimeraX command files of Figure 2, drawn live by the Mol* viewer.
+# HSP90, TRiC and the proteasome: ribbon inside a molecular surface, both 85% transparent and tinted by chain,
+# with opaque patches for the changed peptides. Ribosome: all atoms, colored by subunit, patches on the atoms.
+# The coordinates are fetched from the RCSB PDB by the visitor's browser.
+# ---------------------------------------------------------------------------------------------------------
+MOLSTAR_VERSION = "5.14.0"
+MOLSTAR_CDN = f"https://cdn.jsdelivr.net/npm/molstar@{MOLSTAR_VERSION}/build/viewer"
+PDB_FILE_URL = "https://models.rcsb.org/{pdb}.bcif"
+VIEW_FIGURE = "As in Figure 2"
+VIEW_RIBBON = "Ribbons (fast)"
+FIGURE_GHOST_OPACITY = 0.15        # "transparency #1 85 target cs"
+FIGURE_SURFACE_DETAIL_LIMIT = 6000  # protein residues; larger models get the faster Gaussian surface
+FIGURE_FIT = {"HSP90": 0.9, "TRiC": 0.9, "26S proteasome": 1.0, "Ribosome": 0.8}     # share of the bounding sphere that fills the view
+# Chain colors of the figure files, by legend entry (entries that are not listed keep the color of the data file)
+FIGURE_COLORS = {
+    "β-tubulin (substrate)": "#000000", "CCT8": "#9370DB", "CCT7": "#4682B4", "CCT5": "#E2725B", "CCT2": "#66BB6A",
+    "CCT4": "#EEDD82", "CCT1": "#808080", "CCT3": "#DB7093", "CCT6": "#FCCDE5",
+    "RP lid": "#7F8C8D", "RP base": "#6C8EA4", "RP AAA+ motor": "#E67E22", "CP α ring": "#66BB6A", "CP β ring": "#F8C291",
+    "substrate": "#FF0000",
+    "60S proteins": "#FFFFFF", "rRNA": "#FFFFFF", "tRNA and mRNA": "#FFFFFF", "40S proteins": "#ADD8E6",
+    "collision interface": "#FFC0CB",
+}
+
+def residue_ranges(residues):
+    """Residue numbers -> list of (first, last) of every run of consecutive numbers."""
+    runs = []
+    for number in sorted(set(int(r) for r in residues)):
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return [(first, last) for first, last in runs]
+
+def figure_scene(pdb_id, chains, paint, style, tooltip_rows, n_residues):
+    """Scene of one model for the Mol* viewer (MolViewSpec tree).
+
+    chains: [{id, kind, color, legend}]; paint: {chain: [[color, [residue numbers]], ...]};
+    style: "beads" draws all atoms (ribosome), anything else the transparent surface with the ribbon inside.
+    """
+    def chain_list(ids):
+        return [{"auth_asym_id": chain_id} for chain_id in ids]
+
+    def tints(some_chains):
+        by_color = {}
+        for chain in some_chains:
+            by_color.setdefault(chain["color"], []).append(chain["id"])
+        return [{"kind": "color", "params": {"color": color, "selector": chain_list(ids)}} for color, ids in by_color.items()]
+
+    patches = {}           # color -> residue ranges of the changed peptides
+    for chain_id, groups in paint.items():
+        for color, residues in groups:
+            for first, last in residue_ranges(residues):
+                patches.setdefault(color, []).append({"auth_asym_id": chain_id, "beg_auth_seq_id": first, "end_auth_seq_id": last})
+    patch_colors = [{"kind": "color", "params": {"color": color, "selector": ranges}} for color, ranges in patches.items()]
+    all_patches = [r for ranges in patches.values() for r in ranges]
+
+    parts = []
+    if style == "beads":
+        parts.append({"kind": "component", "params": {"selector": chain_list([c["id"] for c in chains])}, "children": [
+            {"kind": "representation", "params": {"type": "spacefill"}, "children": tints(chains) + patch_colors}]})
+    else:
+        surface = {"type": "surface", "surface_type": "molecular" if n_residues < FIGURE_SURFACE_DETAIL_LIMIT else "gaussian"}
+        solid = [c for c in chains if c["legend"] == "substrate"]              # Figure 2F: the substrate as red spheres
+        ghost = [c for c in chains if c["legend"] != "substrate" and c["kind"] == "protein"]
+        rna = [c for c in chains if c["legend"] != "substrate" and c["kind"] != "protein"]
+        if ghost:
+            veil = tints(ghost) + [{"kind": "opacity", "params": {"opacity": FIGURE_GHOST_OPACITY}}]
+            parts.append({"kind": "component", "params": {"selector": chain_list([c["id"] for c in ghost])}, "children": [
+                {"kind": "representation", "params": {"type": "cartoon"}, "children": veil},
+                {"kind": "representation", "params": dict(surface), "children": veil}]})
+        if rna:
+            parts.append({"kind": "component", "params": {"selector": chain_list([c["id"] for c in rna])}, "children": [
+                {"kind": "representation", "params": {"type": "cartoon"},
+                 "children": tints(rna) + [{"kind": "opacity", "params": {"opacity": 0.5}}]}]})
+        if solid:
+            parts.append({"kind": "component", "params": {"selector": chain_list([c["id"] for c in solid])}, "children": [
+                {"kind": "representation", "params": {"type": "spacefill"}, "children": tints(solid)}]})
+        if all_patches:
+            # opaque surface of the changed peptides (a ribbon inside it would not be seen, and would draw
+            # dashed links between the pieces of a chain)
+            parts.append({"kind": "component", "params": {"selector": all_patches}, "children": [
+                {"kind": "representation", "params": dict(surface), "children": patch_colors}]})
+    if tooltip_rows:
+        table = base64.b64encode(json.dumps(tooltip_rows, separators=(",", ":")).encode("utf-8")).decode("ascii")
+        parts.append({"kind": "tooltip_from_uri", "params": {
+            "uri": "data:application/json;base64," + table, "format": "json", "schema": "all_atomic", "field_name": "tooltip"}})
+    return {"metadata": {"version": "1.4", "timestamp": "2026-12-17T00:00:00Z"}, "root": {"kind": "root", "children": [
+        {"kind": "download", "params": {"url": PDB_FILE_URL.format(pdb=pdb_id.upper())}, "children": [
+            {"kind": "parse", "params": {"format": "bcif"}, "children": [
+                {"kind": "structure", "params": {"type": "model"}, "children": parts}]}]},
+        {"kind": "canvas", "params": {"background_color": "white"}},
+    ]}}
+
+FIGURE_VIEWER_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="__CDN__/molstar.css">
+<style>
+  html, body { margin: 0; height: 100%; font-family: Arial, Helvetica, sans-serif; }
+  #wrap { position: relative; width: 100%; height: __HEIGHT__px; border-top: 1px solid #eee; border-left: 1px solid #eee; box-sizing: border-box; overflow: hidden; }
+  #app { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+  #bar { position: absolute; left: 8px; top: 8px; z-index: 30; }
+  #bar button { font-size: 12px; padding: 3px 9px; margin-right: 6px; background: #fff; border: 1px solid #bbb; border-radius: 4px; cursor: pointer; color: #333; }
+  #note { position: absolute; left: 10px; bottom: 8px; z-index: 30; font-size: 11px; color: #555; }
+  #status { position: absolute; left: 10%; right: 10%; top: 44%; z-index: 30; text-align: center; font-size: 14px; color: #666; }
+  /* the viewer's own buttons and snapshot bar are not needed here */
+  .msp-viewport-controls, .msp-viewport-top-left-controls, .msp-animation-viewport-controls { display: none !important; }
+  .msp-plugin .msp-layout-standard { border: none !important; }
+</style></head><body>
+<div id="wrap"><div id="app"></div>
+  <div id="bar"><button id="b-reset">Reset view</button></div>
+  <div id="status">Loading the structure from the RCSB PDB…</div><div id="note"></div></div>
+<script src="__CDN__/molstar.js"></script>
+<script>
+const SCENE = __SCENE__;
+const VIEW = __VIEW__;             // camera of the figure (ChimeraX "view matrix camera"), or null
+const FIT = __FIT__;               // share of the bounding sphere that fills the view
+const statusBox = document.getElementById("status");
+function fail(message) { statusBox.style.display = "block"; statusBox.textContent = message; window.COMPLEX_FAILED = message; }
+(async () => {
+  if (typeof molstar === "undefined") { fail("The structure viewer could not be loaded. Choose the Ribbons view above."); return; }
+  const started = performance.now();
+  const viewer = await molstar.Viewer.create("app", { layoutIsExpanded: false, layoutShowControls: false, layoutShowRemoteState: false,
+      layoutShowSequence: false, layoutShowLog: false, layoutShowLeftPanel: false, viewportShowExpand: false, viewportShowSelectionMode: false,
+      viewportShowAnimation: false, viewportShowTrajectoryControls: false, viewportShowSettings: false, viewportShowScreenshotControls: false,
+      viewportShowControls: false, viewportShowReset: false, viewportShowToggleFullscreen: false, viewportFocusBehavior: "disabled",
+      volumeStreamingDisabled: true, viewportBackgroundColor: "white" });
+  const plugin = viewer.plugin;
+  if (!plugin.canvas3d) { fail("This browser cannot draw 3D graphics (WebGL). Choose the Ribbons view above."); return; }
+  try {
+    await viewer.loadMvsData(JSON.stringify(SCENE), "mvsj", { replaceExisting: true });
+  } catch (error) {
+    fail("The structure could not be loaded from the RCSB PDB. Choose the Ribbons view above, or try again later.");
+    return;
+  }
+  const canvas = plugin.canvas3d;
+  // No axes in the corner; transparent parts stay pickable, so that hovering names the subunit under the pointer.
+  canvas.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });
+  function figureView(durationMs) {
+    const sphere = canvas.boundingSphereVisible && canvas.boundingSphereVisible.radius > 1 ? canvas.boundingSphereVisible : canvas.boundingSphere;
+    if (!sphere || !(sphere.radius > 1)) return false;
+    // In a narrow window the complex must also fit across: the view shows the bounding sphere times the width-to-height ratio.
+    const box = document.getElementById("wrap");
+    const aspect = box.clientWidth / Math.max(box.clientHeight, 1);
+    const radius = Math.max(sphere.radius * Math.max(FIT, Math.min(1.7, 1.0 / aspect)), 0.01);
+    const state = canvas.camera.getFocus(sphere.center, radius);
+    if (VIEW) {
+      // Columns of the matrix are the camera's x, y and z axes; the camera looks against its z axis.
+      const distance = canvas.camera.getTargetDistance(radius);
+      state.position = [sphere.center[0] + VIEW[2] * distance, sphere.center[1] + VIEW[6] * distance, sphere.center[2] + VIEW[10] * distance];
+      state.up = [VIEW[1], VIEW[5], VIEW[9]];
+    }
+    canvas.camera.setState(state, durationMs);
+    return true;
+  }
+  let tries = 0;
+  while (!figureView(0) && tries++ < 150) await new Promise(resolve => setTimeout(resolve, 100));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  figureView(0);                                         // once more, after the viewer's own camera reset
+  document.getElementById("b-reset").onclick = () => figureView(250);
+  document.getElementById("note").textContent = __NOTE__;
+  statusBox.style.display = "none";
+  window.COMPLEX_READY = { viewer: "molstar", ms: Math.round(performance.now() - started), radius: Math.round(canvas.boundingSphere.radius) };
+})().catch(error => fail("The structure viewer stopped. Choose the Ribbons view above."));
+</script></body></html>"""
+
+def render_figure_viewer(scene, view, note, fit, height=620):
+    """HTML of the Figure 2 view of one model."""
+    return (FIGURE_VIEWER_HTML
+            .replace("__CDN__", MOLSTAR_CDN)
+            .replace("__HEIGHT__", str(int(height)))
+            .replace("__SCENE__", json.dumps(scene, separators=(",", ":")).replace("</", "<\\/"))
+            .replace("__VIEW__", json.dumps(view) if view else "null")
+            .replace("__FIT__", str(float(fit)))
+            .replace("__NOTE__", json.dumps(note)))
 # ============================================================
 # Tutorial helpers
 # ============================================================
@@ -2269,7 +2444,8 @@ elif page == "Guides":
     The **PN Machinery** tab shows the proteostasis network (PN) machinery of the study on the structures used in the manuscript, colored with the data of the comparison chosen in the sidebar.
 
     * **Machine and model:** Choose HSP90, TRiC, the 26S proteasome or the ribosome, and then one of its structures, for example the HSP90 client-maturation and client-loading complexes, open and closed TRiC, the substrate-free and substrate-engaged proteasome, or the collided disome. The line under the two boxes names the PDB entry, its reference and where the model is used in the study.
-    * **Structure:** The structures are human. Every *C. elegans* subunit is placed on its human orthologue by sequence alignment, and the residues of its changed peptides are colored: purple for less and blue for more PK-accessible, as everywhere on the site. Drag to rotate and scroll to zoom. Hover over a residue to see the subunit, the residue number in the structure and in the *C. elegans* protein, and the changed peptides there. The buttons in the viewer switch between cartoon and beads, hide the RNA of the ribosome and reset the view.
+    * **Structure:** The structures are human. Every *C. elegans* subunit is placed on its human orthologue by sequence alignment, and the residues of its changed peptides are colored: purple for less and blue for more PK-accessible, as everywhere on the site. Drag to rotate and scroll to zoom; **Reset view** returns to the opening orientation, which is the one of the figures of the study.
+    * **View:** *As in Figure 2* draws the structure as in the figures of the study: a transparent surface tinted by chain with the ribbon inside, and opaque patches for the changed peptides (the ribosome as atoms). It loads the PDB entry from the RCSB PDB, which takes a few seconds for the large machines. Hover to see the subunit and, on a patch, the changed peptide. *Ribbons (fast)* is a light backbone view that opens at once; hovering there also gives the residue number in the structure and in the *C. elegans* protein, and its buttons switch between cartoon and beads and hide the RNA of the ribosome.
     * **Subunits in this model:** Each *C. elegans* protein of the model with its human orthologue, its part of the machine, its chains, and the number of quantified and changed peptides in the comparison. A selector opens one subunit on the Search page.
     * **Orthologue mapping:** The table of *C. elegans*–human pairs for the machine, with UniProt accessions, sequence identity and the models that contain each subunit. Below the table, choose a pair to convert a *C. elegans* residue number into the human one and to see the alignment.
     * A changed peptide is shown only when its residues are present in the model. The count above the structure says how many are.
@@ -2414,7 +2590,8 @@ elif page == "Tutorial":
     st.button("Open HSP90 on the PN Machinery page", key="tutorial_open_4", on_click=open_complex, args=("HSP90", "7KRJ", TUTORIAL_CONDITION))
     tutorial_image("9_complexes.png")
     st.markdown("""
-    * Hover over a colored residue to see its number in the structure and in DAF-21, and the changed peptide there.
+    * The structure is drawn as in Figure 2 of the study and can be rotated. Hover over a purple patch to see the changed peptide there.
+    * Under **View**, choose *Ribbons (fast)* for a light backbone view that also gives residue numbers in DAF-21.
     * Under **Model**, choose the client-loading complex to see the same peptides on HSP90 bound to HSP70 and HOP.
     * Under **Machine**, choose TRiC, the 26S proteasome or the ribosome.
     * **Orthologue mapping** below the structure lists the *C. elegans*–human pairs and converts residue numbers.
@@ -3307,7 +3484,7 @@ elif page == "PN Machinery":
     else:
         groups = [g for g in COMPLEX_GROUPS if any(e["group"] == g for e in cx_index)]
         keep_choice("cx_group", groups[0], valid=groups)
-        group_col, model_col = st.columns([1, 2])
+        group_col, model_col, view_col = st.columns([1, 2, 1])
         with group_col:
             cx_group = st.selectbox("Machine:", groups, key="cx_group")
         remember_choice("cx_group", cx_group)
@@ -3320,6 +3497,15 @@ elif page == "PN Machinery":
                                  format_func=lambda i: f"{entries[i]['name']} (PDB {entries[i]['pdb']})")
         remember_choice("cx_model_" + cx_group, cx_id)
         entry = entries[cx_id]
+        keep_choice("cx_view", VIEW_FIGURE, valid=[VIEW_FIGURE, VIEW_RIBBON])
+        with view_col:
+            cx_view = st.selectbox(
+                "View:", [VIEW_FIGURE, VIEW_RIBBON], key="cx_view",
+                help="As in Figure 2: transparent surface with the ribbon inside and opaque patches for the changed peptides "
+                     "(the ribosome as atoms), loaded from the RCSB PDB. Ribbons: a light backbone view that opens at once.",
+            )
+        remember_choice("cx_view", cx_view)
+        figure_view = cx_view == VIEW_FIGURE
 
         citation = entry.get("citation") or {}
         source_bits = [f"PDB [{entry['pdb']}](https://www.rcsb.org/structure/{entry['pdb']})"]
@@ -3371,6 +3557,7 @@ elif page == "PN Machinery":
         # --- Color of every residue of the structure that a changed peptide covers ---
         res_code, res_value, res_semi = {}, {}, {}       # chain -> {residue of the structure: direction, largest change, type}
         chain_info = {}        # chain -> name, C. elegans numbering and changed peptides for the hover text
+        tooltip_rows = []      # the same for the view "As in Figure 2": a text per chain and per changed peptide
         for chain in cx_chains:
             if chain["kind"] != "protein":
                 continue
@@ -3380,6 +3567,7 @@ elif page == "PN Machinery":
             if chain["copy"]:
                 title += f" ({chain['copy']} ribosome)"
             chain_info[chain["id"]] = {"t": f"{title} · chain {chain['id']}", "w": []}
+            tooltip_rows.append({"auth_asym_id": chain["id"], "tooltip": title})
         for acc, sub in subunits.items():
             peps = sub["peps"]
             length = int(max(peps["End position"].max() if len(peps) else 0,
@@ -3414,6 +3602,15 @@ elif page == "PN Machinery":
                 info = chain_info.get(chain_id)
                 if info is not None:                             # hover text: numbering and changed peptides of each subunit
                     info["w"].append([sub["gene"], seg, hover_peptides])
+                for pep_start, pep_end, pep_text in hover_peptides:
+                    on_chain = []                                # residues of the structure that this peptide covers
+                    for auth_start, worm_start, n in seg:
+                        lo, hi = max(pep_start, worm_start), min(pep_end, worm_start + n - 1)
+                        if lo <= hi:
+                            on_chain.extend(range(auth_start + lo - worm_start, auth_start + hi - worm_start + 1))
+                    for first, last in residue_ranges(on_chain):
+                        tooltip_rows.append({"auth_asym_id": chain_id, "beg_auth_seq_id": first, "end_auth_seq_id": last,
+                                             "tooltip": f"{sub['gene']} {pep_text}"})
             sub["n_on_model"] = int(sum(present[s:e + 1].any() for s, e in zip(starts, ends)))
         paint_js = {}          # chain -> [[color, [residue numbers]], ...]
         n_both_residues = 0
@@ -3474,10 +3671,18 @@ elif page == "PN Machinery":
             view_note = f"Same viewing direction as PDB {entry['view_from']} (the model of the figure in the study)"
         else:
             view_note = "Orientation of the figure in the study"
-        show_html(render_complex_viewer(
-            structure_text.replace("</", "<\\/"), chain_info, paint_js, entry.get("style", "cartoon"), entry.get("view_chimerax"),
-            height=620, mark=mark_radius, note=view_note, zoom=1.3 if cx_group == "Ribosome" else 1.0,
-        ), 640)
+        if figure_view:
+            figure_chains = [
+                {"id": c["id"], "kind": c["kind"], "legend": c["legend"], "color": FIGURE_COLORS.get(c["legend"], c["color"])}
+                for c in cx_chains
+            ]
+            scene = figure_scene(entry["pdb"], figure_chains, paint_js, entry.get("style", "cartoon"), tooltip_rows, n_residues)
+            show_html(render_figure_viewer(scene, entry.get("view_chimerax"), view_note, FIGURE_FIT.get(cx_group, 0.9), height=620), 640)
+        else:
+            show_html(render_complex_viewer(
+                structure_text.replace("</", "<\\/"), chain_info, paint_js, entry.get("style", "cartoon"), entry.get("view_chimerax"),
+                height=620, mark=mark_radius, note=view_note, zoom=1.3 if cx_group == "Ribosome" else 1.0,
+            ), 640)
 
         legend_worm = {}       # legend entry -> C. elegans proteins of its chains
         for chain in cx_chains:
@@ -3492,12 +3697,22 @@ elif page == "PN Machinery":
                 return f"{name} / {', '.join(genes)}"
             return name                                  # no orthologue in the data, many of them, or the same name (CCT1 and CCT-1)
 
+        def legend_color(name, color):
+            """Color of a legend entry as the chosen view draws it."""
+            if figure_view:
+                drawn = FIGURE_COLORS.get(name, color)
+                return drawn if entry.get("style") == "beads" or name == "substrate" else soften_color(drawn, 0.5)
+            return color if name in ("rRNA", "tRNA and mRNA") else soften_color(color)
+
         legend_has_worm = any(legend_label(name) != name for name, _color in entry.get("legend", []))
+        legend_groups = {}     # drawn color -> names (the ribosome of Figure 2 has one color for the 60S proteins and the RNA)
+        for name, color in entry.get("legend", []):
+            legend_groups.setdefault(legend_color(name, color), []).append(legend_label(name))
         legend_items = "".join(
             f'<span style="white-space:nowrap;margin-right:16px;"><span style="display:inline-block;width:11px;height:11px;'
-            f'border-radius:2px;background:{soften_color(color) if name not in ("rRNA", "tRNA and mRNA") else color};border:1px solid rgba(0,0,0,0.18);margin-right:6px;vertical-align:-1px;"></span>'
-            f'{html.escape(legend_label(name))}</span>'
-            for name, color in entry.get("legend", [])
+            f'border-radius:2px;background:{drawn};border:1px solid rgba(0,0,0,0.18);margin-right:6px;vertical-align:-1px;"></span>'
+            f'{html.escape(", ".join(names))}</span>'
+            for drawn, names in legend_groups.items()
         )
         st.markdown(
             '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:rgba(49,51,63,0.6);margin:2px 0 4px 0;">'
@@ -3515,13 +3730,26 @@ elif page == "PN Machinery":
             if n_both_residues:
                 key_items.append((PK_BOTH_COLOR, "both directions (overlapping peptides)"))
             show_color_key(key_items)
-        st.caption(
-            "Drag to rotate, scroll to zoom, and hover over a residue to see the subunit, the residue number in the structure and "
-            "in the C. elegans protein, and the changed peptides there. The buttons in the viewer switch between cartoon and "
-            "beads and reset the view. Colored residues belong to peptides that pass the filter settings in the sidebar; every "
-            "copy of a subunit in the structure is colored. Residues that are not modelled in the structure, or have no "
-            "aligned residue in the human orthologue, cannot be shown."
-        )
+        if figure_view:
+            drawn_as = ("all atoms, colored by subunit, with the changed peptides colored on the atoms"
+                        if entry.get("style") == "beads" else
+                        "a transparent surface tinted by chain with the ribbon inside, and opaque patches for the changed peptides")
+            st.caption(
+                f"Drag to rotate and scroll to zoom. The structure is drawn as in Figure 2 of the study: {drawn_as}. Hover to see "
+                "the subunit and, on a patch, the changed peptide. The structure is loaded from the RCSB PDB when the page opens, "
+                "which takes a few seconds for the large machines; the Ribbons view opens at once and also gives the residue numbers "
+                "of the C. elegans proteins. Colored residues belong to peptides that pass the filter settings in the sidebar; every "
+                "copy of a subunit is colored. Residues that are not modelled in the structure, or have no aligned residue in the "
+                "human orthologue, cannot be shown."
+            )
+        else:
+            st.caption(
+                "Drag to rotate, scroll to zoom, and hover over a residue to see the subunit, the residue number in the structure and "
+                "in the C. elegans protein, and the changed peptides there. The buttons in the viewer switch between cartoon and "
+                "beads and reset the view. Colored residues belong to peptides that pass the filter settings in the sidebar; every "
+                "copy of a subunit in the structure is colored. Residues that are not modelled in the structure, or have no "
+                "aligned residue in the human orthologue, cannot be shown."
+            )
 
         # --- Subunits of this model ---
         st.markdown("---")
@@ -3620,10 +3848,10 @@ elif page == "PN Machinery":
 
         with st.expander("How the data are placed on the structures"):
             st.markdown("""
-- **Structures.** The models are the PDB entries named in the manuscript. The viewer draws the protein backbone of every chain (and the RNA backbone of the ribosomes); side chains, ligands and water are left out.
+- **Structures.** The models are the PDB entries named in the manuscript. The view "As in Figure 2" loads the full entry from the RCSB PDB and draws it with the Mol* viewer by the recipe of the figure: for HSP90, TRiC and the proteasome a molecular surface with the ribbon inside, both 85% transparent and tinted by chain, and for the ribosome all atoms. The Ribbons view draws only the protein backbone of every chain (and the RNA backbone of the ribosomes) from a small file of the site.
 - **Orthologues.** Each *C. elegans* subunit is assigned to its human counterpart, and residue positions are transferred by pairwise global alignment with the BLOSUM62 matrix, as in the study.
 - **Residue numbers.** The residue numbering of every chain was checked against the UniProt sequence of the human protein, and offsets were corrected (for example the propeptides of the proteasome β subunits).
-- **What is colored.** Every residue of the structure that corresponds to a residue of a changed peptide. A changed peptide is not shown when its residues are missing from the model or have no aligned residue in the human orthologue. Residues covered by changed peptides of both directions are dark grey. On TRiC and the proteasome, each colored residue also carries a small sphere so that it can be seen on the large structure.
+- **What is colored.** Every residue of the structure that corresponds to a residue of a changed peptide. A changed peptide is not shown when its residues are missing from the model or have no aligned residue in the human orthologue. Residues covered by changed peptides of both directions are dark grey. In the Ribbons view of TRiC and the proteasome, each colored residue also carries a small sphere so that it can be seen on the large structure.
 - **Orientation.** The models of the figures open in the orientation of the figures. The other states of a machine were superposed on the model of the figure (HSP90 dimer, one TRiC ring, the 20S core particle, the ribosomal proteins) and open in the same viewing direction, so that states can be compared.
 - **Copies.** When a structure contains several copies of a subunit (the two rings of TRiC and of the core particle, the two ribosomes of the disome), every copy is colored, because the data are averages over all copies of the protein in the animal.
 - **Other chains.** Clients, substrates, ubiquitin, collision sensors and RNA are shown for orientation and are not colored. Co-chaperones (p23, HSP70 and HOP) are colored with the data of their *C. elegans* orthologues.

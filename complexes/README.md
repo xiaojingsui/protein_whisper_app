@@ -2,6 +2,8 @@
 
 Data of the **PN Machinery** page of Protein Whisper: the human structural models named in the manuscript, in a compact form that the page can load quickly, and the *C. elegans*–human orthologue pairs used to place the peptide data on them.
 
+The page has two views. *Ribbons (fast)* draws the backbone stored in these files. *As in Figure 2* loads the full PDB entry from the RCSB PDB in the visitor's browser (`https://models.rcsb.org/<PDB>.bcif`) and draws it with the Mol* viewer by the recipe of the Figure 2 command files; it takes the chains, the residue maps and the opening view from these files.
+
 ## Models
 
 | File | Machine | Model | PDB | Opening view |
