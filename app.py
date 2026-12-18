@@ -176,8 +176,8 @@ st.markdown("""
         fill: #1F4B4D !important;
     }
 
-    /* --- 8. NAVBAR IN NARROW WINDOWS: the six tabs move beside the logo instead of over it --- */
-    @media (max-width: 1320px) {
+    /* --- 8. NAVBAR IN NARROW WINDOWS: the five tabs move beside the logo instead of over it --- */
+    @media (max-width: 1170px) {
         div[role="radiogroup"] {
             justify-content: flex-end !important;
             padding-right: 12px !important;
@@ -188,7 +188,7 @@ st.markdown("""
             padding: 8px 9px;
         }
     }
-    @media (max-width: 880px) {
+    @media (max-width: 810px) {
         .logo-text {
             display: none;
         }
@@ -2291,7 +2291,7 @@ COMPARE_GROUP_LABELS = {"aging": "WT aging", "q35aging": "Q35 aging", "polyq": "
 # ============================================================
 page = st.radio(
     "Main Navigation", 
-    ["Search", "Compare", "PN Machinery", "About", "Guides", "Tutorial"], 
+    ["Search", "Compare", "PN Machinery", "Tutorial", "About"], 
     horizontal=True,
     label_visibility="collapsed",
     key="nav_page"
@@ -2300,8 +2300,8 @@ page = st.radio(
 # ============================================================
 # DYNAMIC SIDEBAR VISIBILITY LOGIC
 # ============================================================
-# If the user is on 'About', 'Guides' or 'Tutorial', we inject CSS to completely hide the sidebar.
-if page in ["About", "Guides", "Tutorial"]:
+# If the user is on 'Tutorial' or 'About', we inject CSS to completely hide the sidebar.
+if page in ["Tutorial", "About"]:
     st.markdown("""
         <style>
         [data-testid="stSidebar"] {
@@ -2419,111 +2419,6 @@ if page == "About":
     st.markdown("### How to Read a Change in PK Accessibility")
     st.markdown(DIRECTION_HELP)
 
-
-elif page == "Guides":
-    st.title("User Guide")
-    st.markdown("New to the site? The **Tutorial** tab walks through one protein step by step.")
-
-    st.markdown("### 1. Navigation")
-    st.info("Click the **Search** tab in the top navigation bar to begin your analysis.")
-
-    st.markdown("---")
-
-    st.markdown("### 2. Configuring Your Search")
-    st.markdown("""
-    Once on the Search page, use the **Sidebar** (left panel) to control the analysis:
-    
-    1.  **Search Query:** Enter a *C. elegans* gene symbol (e.g., `UNC-54`) or a UniProt ID. An exact match is shown first; other proteins that contain the query are listed below the title.
-    2.  **Stress Condition:** Select the specific experimental comparison (e.g., *wt day9/wt day1* for aging or *Q40/wt* for polyQ). Each comparison is described under **About this comparison** on the Search page.
-    3.  **Filter Settings:**
-        * **Fold-change cutoff:** Set the threshold for magnitude of change (default: 1.0, a 2-fold change).
-        * **AdjPval cutoff:** Set the threshold for statistical significance (default: 0.05).
-    4.  **Visualization:** Choose how significant peptides are colored: by the direction of the change (purple = less PK-accessible, blue = more PK-accessible, as in the figures of the study), as a fold-change heatmap (the same two colors, stronger for a larger change), or by peptide type.
-    """)
-
-    st.markdown("---")
-
-    st.markdown("### 3. Result Summary")
-    st.markdown("""
-    The summary above the structure explains the result for the selected protein and comparison:
-
-    * **Changed peptides:** How many peptides of the protein were quantified, how many change in PK accessibility at your filter settings, and how many become less or more accessible.
-    * **What this means:** A plain-language reading of the direction of change, and the largest changes with their residue positions.
-    * **In the whole proteome:** How many peptides and proteins change in the same comparison, for context.
-    * **Changed peptides table:** Position, sequence, peptide type, fold change and FDR of every changed peptide.
-
-    A **positive** value means a peptide is **less** PK-accessible (protected) and a **negative** value means it is **more** PK-accessible (exposed). See *How to Read a Change in PK Accessibility* on the **About** page.
-    """)
-
-    st.markdown("---")
-
-    st.markdown("### 4. Interactive Dashboard")
-    st.markdown("""
-    The main view connects structural locations with mass spectrometry data:
-
-    * **The Structure (Left):** An AlphaFold2 predicted model of the protein.
-    * **The Volcano Plot (Right):**
-        * **Dots:** Represent individual peptides.
-        * **Grey dots:** Non-significant peptides (below your filter settings).
-        * **Colored dots:** Significant peptides. Purple marks less PK-accessible and blue marks more PK-accessible peptides, as in the figures of the study. The same colors are used on the structure and in the linear peptide map.
-        * **X axis:** Less PK-accessible peptides are on the right and more PK-accessible peptides are on the left.
-
-    **How to Interact:**
-    * **Hover over the Plot:** Hovering over a dot highlights that specific peptide sequence in **Yellow** on the 3D structure.
-    * **Hover over the Structure:** Hovering over the protein residues highlights the corresponding data point on the volcano plot (the dot becomes larger).
-    """)
-
-    st.markdown("---")
-
-    st.markdown("### 5. Linear Peptide Map")
-    st.markdown("""
-    Below the dashboard, the same peptides are drawn along the protein sequence:
-
-    * **Peptide bars:** Each bar is one peptide at its residue positions. Bars pointing up are less PK-accessible and bars pointing down are more PK-accessible; the height is the log₂ change. By default only the peptides that pass your filter settings (dashed lines) are drawn, in color.
-    * **Non-significant peptides:** The button **Add non-significant peptides** at the lower right of the map adds the peptides that do not pass your filter settings, as grey bars.
-    * **Domain bar:** The protein domains are drawn below the peptides on the residue axis, so you can see which domains carry the changes. Domains come from InterPro (entries of type *domain*; structural superfamilies for proteins without one). HSP90 (DAF-21), RPN-1, RPN-13 and RAD-23 use the domain boundaries of the study's figures.
-    * **Conflicting peptides:** When two changed peptides cover the same residues but point in opposite directions (one less and one more PK-accessible, sharing at least half of the shorter peptide), the direction there is ambiguous and both are left out of the map by default. The button **Add conflicting peptides** at the lower right of the map adds them as pale, outlined bars. They are always in the volcano plot and are marked in the table of changed peptides.
-    * **Domains table:** Lists every domain with its residues and the number of quantified and changed peptides that overlap it.
-    """)
-
-    st.markdown("---")
-
-    st.markdown("### 6. Abundance Data")
-    st.markdown("""
-    At the bottom of the Search page, one chart shows the soluble fraction, the pellet fraction and the total abundance of the protein on a shared log₂ scale:
-    * **Soluble and Pellet:** More protein in the pellet, or less in the soluble fraction, means the protein has become more insoluble.
-    * **Total:** The change in the overall protein level.
-    * **Bars and points:** Each bar is the mean log₂ change and each point is one biological replicate. A bar is colored when the change passes your filter settings (red for an increase, blue for a decrease) and grey when it does not. The fold change and the FDR (adjusted P-value) are written beside each bar. A fraction that was not measured in a comparison is left out.
-    * The text beside the chart states whether solubility and total abundance change at your filter settings.
-    """)
-
-    st.markdown("---")
-
-    st.markdown("### 7. Compare Page")
-    st.markdown("""
-    The **Compare** tab shows one protein in all comparisons at once. It uses the protein and the filter settings of the sidebar, so you can move between **Search** and **Compare** without typing the protein again.
-
-    * **Comparisons to show:** Remove or add comparisons in the box at the top of the page.
-    * **Summary table:** One row per comparison with the number of quantified and changed peptides, split into less and more PK-accessible, and the change of the protein in the soluble fraction, the pellet fraction and total abundance. A bold value with a colored arrow passes your filter settings.
-    * **Peptide map across comparisons:** One row per comparison on a shared residue axis above the domain bar, with the same log₂ scale in every row. Bars at the same position in several rows mark a region that changes in several comparisons. The two buttons at the lower right add the conflicting and the non-significant peptides, as on the Search page.
-    * **Peptides across comparisons:** States how many peptides change in more than one comparison and whether any of them change in opposite directions. The table lists the log₂ change of each of these peptides in every comparison.
-    * **Structures side by side:** Two comparisons of your choice on the AlphaFold model. Rotating or zooming one structure moves the other.
-    * **Open on the Search page:** Choose a comparison under the summary table to see it in detail on the Search page.
-    """)
-
-    st.markdown("---")
-
-    st.markdown("### 8. PN Machinery Page")
-    st.markdown("""
-    The **PN Machinery** tab shows the proteostasis network (PN) machinery of the study on the structures used in the manuscript, colored with the data of the comparison chosen in the sidebar.
-
-    * **Machine and model:** Choose HSP90, TRiC, the 26S proteasome or the ribosome, and then one of its structures, for example the HSP90 client-maturation and client-loading complexes, open and closed TRiC, the substrate-free and substrate-engaged proteasome, or the collided disome. The line under the two boxes names the PDB entry, its reference and where the model is used in the study.
-    * **Structure:** The structures are human. Every *C. elegans* subunit is placed on its human orthologue by sequence alignment, and the residues of its changed peptides are colored: purple for less and blue for more PK-accessible, as everywhere on the site. Drag to rotate and scroll to zoom; **Reset view** returns to the opening orientation, which is the one of the figures of the study.
-    * **View:** *As in Figure 2* draws the structure as in the figures of the study: a transparent surface tinted by chain with the ribbon inside, and opaque patches for the changed peptides (the ribosome as atoms). It loads the PDB entry from the RCSB PDB, which takes a few seconds for the large machines. Hover to see the subunit and, on a patch, the changed peptide. *Ribbons (fast)* is a light backbone view that opens at once; hovering there also gives the residue number in the structure and in the *C. elegans* protein, and its buttons switch between cartoon and beads and hide the RNA of the ribosome.
-    * **Subunits in this model:** Each *C. elegans* protein of the model with its human orthologue, its part of the machine, its chains, and the number of quantified and changed peptides in the comparison. A selector opens one subunit on the Search page.
-    * **Orthologue mapping:** The table of *C. elegans*–human pairs for the machine, with UniProt accessions, sequence identity and the models that contain each subunit. Below the table, choose a pair to convert a *C. elegans* residue number into the human one and to see the alignment.
-    * A changed peptide is shown only when its residues are present in the model. The count above the structure says how many are.
-    """)
 
 elif page == "Tutorial":
     # The numbers in this text and the screenshots in tutorial/ come from the same data (Table S1, 12-13-26 build)
@@ -2680,8 +2575,7 @@ elif page == "Tutorial":
     * Across all comparisons, HSP90 changes in 9 of 11. The aging comparisons share a change in the N-terminal domain, and the polyQ comparisons share one in the C-terminal domain.
     * On the human HSP90 complexes, the day-9 peptides lie in the N-terminal and C-terminal domains of both protomers.
 
-    The same steps work for any protein. The **Guides** tab describes each part of the page in detail, and the
-    **About** tab describes the datasets and how to read a change in PK accessibility.
+    The same steps work for any protein. The **About** tab describes the datasets and how to read a change in PK accessibility.
     """)
 
 elif page == "Search":
