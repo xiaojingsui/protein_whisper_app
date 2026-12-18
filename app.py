@@ -2051,7 +2051,7 @@ FIGURE_VIEWER_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
   .msp-plugin .msp-layout-standard { border: none !important; }
 </style></head><body>
 <div id="wrap"><div id="app"></div>
-  <div id="bar"><button id="b-reset">Reset view</button></div>
+  <div id="bar"><button id="b-reset">Reset view</button><button id="b-hover" style="display:none" type="button"></button></div>
   <div id="status">Loading the structure from the RCSB PDB…</div><div id="note"></div></div>
 <script src="__CDN__/molstar.js"></script>
 <script>
@@ -2059,6 +2059,7 @@ const SCENE = __SCENE__;
 const VIEW = __VIEW__;             // camera of the figure (ChimeraX "view matrix camera"), or null
 const FIT = __FIT__;               // share of the bounding sphere that fills the view
 const LOOK = __LOOK__;             // "atoms": flat light with outlines, as Figure 2 (ChimeraX "lighting flat")
+const GHOST = __GHOST__;           // true: faint surfaces over the structure (they would catch the pointer before the patches under them)
 const statusBox = document.getElementById("status");
 function fail(message) { statusBox.style.display = "block"; statusBox.textContent = message; window.COMPLEX_FAILED = message; }
 (async () => {
@@ -2071,8 +2072,10 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
       volumeStreamingDisabled: true, viewportBackgroundColor: "white" });
   const plugin = viewer.plugin;
   if (!plugin.canvas3d) { fail("This browser cannot draw 3D graphics (WebGL). Choose the Ribbons view above."); return; }
-  // No axes in the corner; transparent parts stay pickable, so that hovering names the subunit under the pointer.
-  plugin.canvas3d.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });
+  // No axes in the corner. Hovering reaches only parts that are at least half opaque (the patches of the changed peptides), so that the
+  // faint surfaces in front of a patch do not take the pointer; the button below lets the faint surfaces be hovered too (subunit names).
+  const PICK_PEPTIDES = GHOST ? 0.5 : 0.05, PICK_SUBUNITS = 0.05;
+  plugin.canvas3d.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: PICK_PEPTIDES } });
   try {
     await viewer.loadMvsData(JSON.stringify(SCENE), "mvsj", { replaceExisting: true });
   } catch (error) {
@@ -2080,7 +2083,23 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
     return;
   }
   const canvas = plugin.canvas3d;
-  canvas.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: 0.05 } });   // again: a scene can reset them
+  canvas.setProps({ camera: { helper: { axes: { name: "off", params: {} } } }, renderer: { pickingAlphaThreshold: PICK_PEPTIDES } });   // again: a scene can reset them
+  if (GHOST) {
+    const hoverButton = document.getElementById("b-hover");
+    let overPeptides = true;
+    const showHoverMode = () => {
+      hoverButton.textContent = overPeptides ? "Hover: changed peptides" : "Hover: subunits";
+      hoverButton.title = overPeptides ? "Hovering reaches the colored patches: subunit and changed peptide. Click to hover over the whole structure instead."
+                                       : "Hovering reaches the whole structure and names the subunit; patches may be hidden behind it. Click to hover over the patches.";
+    };
+    hoverButton.style.display = "inline-block";
+    hoverButton.onclick = () => {
+      overPeptides = !overPeptides;
+      canvas.setProps({ renderer: { pickingAlphaThreshold: overPeptides ? PICK_PEPTIDES : PICK_SUBUNITS } });
+      showHoverMode();
+    };
+    showHoverMode();
+  }
   if (LOOK === "atoms") {
     // Flat light (no lamp, full ambient), black outlines and no shading of crevices: the colors come out as chosen
     canvas.setProps({
@@ -2116,8 +2135,9 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
 })().catch(error => fail("The structure viewer stopped. Choose the Ribbons view above."));
 </script></body></html>"""
 
-def render_figure_viewer(scene, view, note, fit, height=620, look="surface"):
-    """HTML of the Figure 2 view of one model; look "atoms" draws flat with outlines (all machines of Figure 2)."""
+def render_figure_viewer(scene, view, note, fit, height=620, look="surface", ghost=False):
+    """HTML of the Figure 2 view of one model; look "atoms" draws flat with outlines (all machines of Figure 2).
+    ghost: the scene has faint surfaces over the structure, so hovering is limited to the patches unless the visitor switches it."""
     return (FIGURE_VIEWER_HTML
             .replace("__CDN__", MOLSTAR_CDN)
             .replace("__HEIGHT__", str(int(height)))
@@ -2125,6 +2145,7 @@ def render_figure_viewer(scene, view, note, fit, height=620, look="surface"):
             .replace("__VIEW__", json.dumps(view) if view else "null")
             .replace("__FIT__", str(float(fit)))
             .replace("__LOOK__", json.dumps(look))
+            .replace("__GHOST__", "true" if ghost else "false")
             .replace("__NOTE__", json.dumps(note)))
 # ============================================================
 # Tutorial helpers
@@ -3741,7 +3762,7 @@ elif page == "PN Machinery":
                                  [tooltip_chains, tooltip_patches], n_residues,
                                  FIGURE_GHOST_OPACITY_MACHINE.get(cx_group, FIGURE_GHOST_OPACITY))
             show_html(render_figure_viewer(scene, entry.get("view_chimerax"), view_note, FIGURE_FIT.get(cx_group, 0.9), height=620,
-                                           look="atoms"), 640)
+                                           look="atoms", ghost=entry.get("style") != "beads"), 640)
         else:
             # every machine opens as ribbons here (the ribosome too); the button in the viewer switches to beads
             show_html(render_complex_viewer(
@@ -3800,8 +3821,10 @@ elif page == "PN Machinery":
                         if entry.get("style") == "beads" else
                         "a transparent surface tinted by chain with the ribbon inside, and opaque patches for the changed peptides")
             st.caption(
-                f"Drag to rotate and scroll to zoom. The structure is drawn as in Figure 2 of the study: {drawn_as}. Hover to see "
-                "the subunit and, on a patch, the changed peptide. The structure is loaded from the RCSB PDB when the page opens, "
+                f"Drag to rotate and scroll to zoom. The structure is drawn as in Figure 2 of the study: {drawn_as}. Hover over a "
+                "colored patch to see its subunit and the changed peptide" + (
+                    "; the button in the viewer lets the pointer reach the faint surfaces too, which names the subunit anywhere. "
+                    if entry.get("style") != "beads" else ". ") + "The structure is loaded from the RCSB PDB when the page opens, "
                 "which takes a few seconds for the large machines; the Ribbons view opens at once and also gives the residue numbers "
                 "of the C. elegans proteins. Colored residues belong to peptides that pass the filter settings in the sidebar; every "
                 "copy of a subunit is colored. Residues that are not modelled in the structure, or have no aligned residue in the "
