@@ -15,6 +15,9 @@ import html
 import io
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import time
 import inspect
 from PIL import Image
@@ -254,10 +257,41 @@ def data_file_signature():
     except OSError:
         return None
 
-@st.cache_data(max_entries=1)
+# The two sheets are parsed in a short-lived helper process that stores them as pickle files in the temporary
+# folder. Reading a 67 MB workbook takes about 600 MB of memory for a minute; done in the app's own process that
+# memory stays taken for as long as the app runs, and the host stops an app that uses too much of it.
+PREPARE_SHEETS = r"""
+import os, sys
+import pandas as pd
+src, out_main, out_protein = sys.argv[1:4]
+for sheet, target in ((0, out_main), ("Protein-level data", out_protein)):
+    frame = pd.read_excel(src, sheet_name=sheet, header=3)
+    frame.to_pickle(target + ".part")
+    del frame
+    os.replace(target + ".part", target)
+"""
+
+def read_data_sheet(signature, sheet):
+    """One sheet of the data file (header in row 4), through the pickle files of the helper process when possible."""
+    if signature is not None:
+        try:
+            folder = tempfile.gettempdir()
+            names = {0: "main", "Protein-level data": "protein"}
+            files = {key: os.path.join(folder, f"proteinwhisper_{signature[0]}_{signature[1]}_{key}.pkl") for key in names.values()}
+            if not all(os.path.exists(path) for path in files.values()):
+                subprocess.run([sys.executable, "-c", PREPARE_SHEETS, DATA_FILE, files["main"], files["protein"]],
+                               check=True, timeout=900, capture_output=True)
+            return pd.read_pickle(files[names[sheet]])
+        except Exception:
+            pass   # fall back to reading the workbook here
+    return pd.read_excel(DATA_FILE, sheet_name=sheet, header=3)
+
+# The two tables are shared by all visitors and must not be changed after they are loaded (cache_resource hands
+# every session the same object; cache_data would hand each rerun of each session its own copy of about 90 MB).
+@st.cache_resource(max_entries=1)
 def load_table(signature):
     try:
-        df = pd.read_excel(DATA_FILE, header=3)
+        df = read_data_sheet(signature, 0)
         df["uniprot_id"] = df["Protein ID"].astype(str).str.split("|").str[1].str.strip()
         
         # Force Uppercase for Gene Symbol
@@ -275,10 +309,10 @@ def load_table(signature):
     except FileNotFoundError:
         return pd.DataFrame()
 
-@st.cache_data(max_entries=1)
+@st.cache_resource(max_entries=1)
 def load_abundance_table(signature):
     try:
-        df2 = pd.read_excel(DATA_FILE, sheet_name="Protein-level data", header=3)
+        df2 = read_data_sheet(signature, "Protein-level data")
         df2["uniprot_id"] = df2["Protein ID"].astype(str).str.split("|").str[1].str.strip()
         df2["gene"] = df2["Gene symbol"].astype(str).str.replace("CELE_", "", regex=False).str.strip().str.upper()
         return df2
@@ -1905,7 +1939,7 @@ def render_complex_viewer(structure_text, chain_info, paint, style, view, height
 # View "As in Figure 2": the recipe of the ChimeraX command files of Figure 2, drawn live by the Mol* viewer.
 # HSP90, TRiC and the proteasome: ribbon inside a molecular surface, both 85% transparent and tinted by chain,
 # with opaque patches for the changed peptides. Ribosome: all atoms, colored by subunit, patches on the atoms,
-# drawn as Figure 2I looks ("lighting flat"): pale flat colors with black outlines, no shading.
+# Every machine is lit flat with thin black outlines and no shading, as the ChimeraX pictures of Figure 2 ("lighting flat").
 # The coordinates are fetched from the RCSB PDB by the visitor's browser.
 # ---------------------------------------------------------------------------------------------------------
 MOLSTAR_VERSION = "5.14.0"
@@ -1914,6 +1948,7 @@ PDB_FILE_URL = "https://models.rcsb.org/{pdb}.bcif"
 VIEW_FIGURE = "As in Figure 2"
 VIEW_RIBBON = "Ribbons (fast)"
 FIGURE_GHOST_OPACITY = 0.15        # "transparency #1 85 target cs"
+FIGURE_GHOST_OPACITY_MACHINE = {"26S proteasome": 0.08}   # 33 chains of overlapping layers add up to much stronger colors than the figure shows
 FIGURE_SURFACE_DETAIL_LIMIT = 6000  # protein residues; larger models get the faster Gaussian surface
 FIGURE_FIT = {"HSP90": 0.9, "TRiC": 0.9, "26S proteasome": 1.0, "Ribosome": 0.8}     # share of the bounding sphere that fills the view
 # Chain colors of the figure files, by legend entry (entries that are not listed keep the color of the data file)
@@ -1937,7 +1972,7 @@ def residue_ranges(residues):
             runs.append([number, number])
     return [(first, last) for first, last in runs]
 
-def figure_scene(pdb_id, chains, paint, style, tooltip_tables, n_residues):
+def figure_scene(pdb_id, chains, paint, style, tooltip_tables, n_residues, ghost_opacity=FIGURE_GHOST_OPACITY):
     """Scene of one model for the Mol* viewer (MolViewSpec tree).
 
     chains: [{id, kind, color, legend}]; paint: {chain: [[color, [residue numbers]], ...]};
@@ -1972,7 +2007,7 @@ def figure_scene(pdb_id, chains, paint, style, tooltip_tables, n_residues):
         ghost = [c for c in chains if c["legend"] != "substrate" and c["kind"] == "protein"]
         rna = [c for c in chains if c["legend"] != "substrate" and c["kind"] != "protein"]
         if ghost:
-            veil = tints(ghost) + [{"kind": "opacity", "params": {"opacity": FIGURE_GHOST_OPACITY}}]
+            veil = tints(ghost) + [{"kind": "opacity", "params": {"opacity": ghost_opacity}}]
             parts.append({"kind": "component", "params": {"selector": chain_list([c["id"] for c in ghost])}, "children": [
                 {"kind": "representation", "params": {"type": "cartoon"}, "children": veil},
                 {"kind": "representation", "params": dict(surface), "children": veil}]})
@@ -2023,7 +2058,7 @@ FIGURE_VIEWER_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
 const SCENE = __SCENE__;
 const VIEW = __VIEW__;             // camera of the figure (ChimeraX "view matrix camera"), or null
 const FIT = __FIT__;               // share of the bounding sphere that fills the view
-const LOOK = __LOOK__;             // "atoms": flat light with outlines, as Figure 2I (ChimeraX "lighting flat")
+const LOOK = __LOOK__;             // "atoms": flat light with outlines, as Figure 2 (ChimeraX "lighting flat")
 const statusBox = document.getElementById("status");
 function fail(message) { statusBox.style.display = "block"; statusBox.textContent = message; window.COMPLEX_FAILED = message; }
 (async () => {
@@ -2082,7 +2117,7 @@ function fail(message) { statusBox.style.display = "block"; statusBox.textConten
 </script></body></html>"""
 
 def render_figure_viewer(scene, view, note, fit, height=620, look="surface"):
-    """HTML of the Figure 2 view of one model; look "atoms" draws flat with outlines (the ribosome of Figure 2I)."""
+    """HTML of the Figure 2 view of one model; look "atoms" draws flat with outlines (all machines of Figure 2)."""
     return (FIGURE_VIEWER_HTML
             .replace("__CDN__", MOLSTAR_CDN)
             .replace("__HEIGHT__", str(int(height)))
@@ -3703,9 +3738,10 @@ elif page == "PN Machinery":
                         tooltip_patches.append({"auth_asym_id": chain_id, "beg_auth_seq_id": first, "end_auth_seq_id": last,
                                                 "tooltip": "Changed: " + text})
             scene = figure_scene(entry["pdb"], figure_chains, paint_js, entry.get("style", "cartoon"),
-                                 [tooltip_chains, tooltip_patches], n_residues)
+                                 [tooltip_chains, tooltip_patches], n_residues,
+                                 FIGURE_GHOST_OPACITY_MACHINE.get(cx_group, FIGURE_GHOST_OPACITY))
             show_html(render_figure_viewer(scene, entry.get("view_chimerax"), view_note, FIGURE_FIT.get(cx_group, 0.9), height=620,
-                                           look="atoms" if entry.get("style") == "beads" else "surface"), 640)
+                                           look="atoms"), 640)
         else:
             # every machine opens as ribbons here (the ribosome too); the button in the viewer switches to beads
             show_html(render_complex_viewer(
