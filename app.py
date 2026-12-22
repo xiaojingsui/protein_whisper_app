@@ -2510,16 +2510,11 @@ elif page == "Tutorial":
     st.markdown("### 7. Compare another condition")
     st.markdown("""
     Change **Stress condition** to *Q35 day9/wt day1* to see HSP90 in aged polyQ animals. Now **10** peptides change:
-    8 are less and 2 are more PK-accessible.
-
-    Three of these peptides cover the same residues (664–687) but point in opposite directions, so the direction at
-    those residues is ambiguous. The map leaves such peptides out and says so in its caption. Click
-    **Add conflicting peptides (3)** at the lower right of the map to draw them as pale, outlined bars. They are also
-    marked in the table of changed peptides.
+    8 are less and 2 are more PK-accessible. Every part of the page shows the comparison chosen here.
     """)
     st.button("Open this comparison on the Search page", key="tutorial_open_2",
               on_click=open_example, args=(TUTORIAL_GENE, TUTORIAL_CONDITION_2))
-    tutorial_image("7_conflicts.png")
+    tutorial_image("7_second_comparison.png")
 
     st.markdown("---")
     st.markdown("### 8. See all comparisons at once")
@@ -2553,8 +2548,8 @@ elif page == "Tutorial":
     structure of these complexes exists, so HSP90 (DAF-21) is placed on human HSP90α by sequence alignment (78% identical
     residues). In *wt day9/wt day1*, four of the five changed peptides lie on residues that are present in the
     client-maturation complex of HSP90 with p23 and the glucocorticoid receptor. The fifth is the C-terminal tail
-    (residues 688–699), which is not resolved in this model. Both protomers are colored, because the data are averages
-    over all HSP90 molecules in the animal.
+    (residues 688–699), which is not resolved in this model. Both protomers are colored because the data cannot tell
+    them apart: a change may be in one protomer, in both, or in a mixture of the two.
     """)
     st.button("Open HSP90 on the PN Machinery page", key="tutorial_open_4", on_click=open_complex, args=("HSP90", "7KRJ", TUTORIAL_CONDITION))
     tutorial_image("9_complexes.png")
@@ -2571,9 +2566,7 @@ elif page == "Tutorial":
     st.markdown("""
     * At day 9, five peptides of HSP90 are less PK-accessible. They lie in the N-terminal ATP-binding domain and in the C-terminal domain.
     * Its solubility and total abundance do not change at the default cutoffs.
-    * In aged Q35 animals more peptides change, and one region gives conflicting readings.
     * Across all comparisons, HSP90 changes in 9 of 11. The aging comparisons share a change in the N-terminal domain, and the polyQ comparisons share one in the C-terminal domain.
-    * On the human HSP90 complexes, the day-9 peptides lie in the N-terminal and C-terminal domains of both protomers.
 
     The same steps work for any protein. The **About** tab describes the datasets and how to read a change in PK accessibility.
     """)
